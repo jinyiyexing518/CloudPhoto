@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import http from "node:http";
 import { tmpdir } from "node:os";
@@ -291,12 +292,15 @@ async function createFixtureServer({
   coverRepairDelayMs = 0,
   photoContentType = "image/jpeg",
   photoCount = PHOTO_COUNT,
+  stalePrecacheHtml = false,
 } = {}) {
   let mediaMode = initialMediaMode;
   let photoListDelayMs = initialPhotoListDelayMs;
+  let serveStaleHtml = stalePrecacheHtml;
   const stalledMediaResponses = new Set();
   const stats = {
     apiPhotos: 0,
+    staleIndexHits: 0,
     coverRepairs: [],
     activeCoverRepairs: 0,
     maxActiveCoverRepairs: 0,
@@ -618,9 +622,18 @@ async function createFixtureServer({
       }
       return;
     }
+    if (url.pathname === "/precache-probe.html") {
+      response.writeHead(200, { "content-type": "text/html", "cache-control": "no-store" });
+      response.end("<!doctype html><title>Precache integrity probe</title>");
+      return;
+    }
     const relativePath = url.pathname === "/" ? "index.html" : url.pathname.slice(1);
     try {
-      const body = await readFile(new URL(relativePath, distRoot));
+      let body = await readFile(new URL(relativePath, distRoot));
+      if (relativePath === "index.html" && serveStaleHtml) {
+        stats.staleIndexHits += 1;
+        body = Buffer.from(body.toString().replace(/index-[\w-]+\.js/g, "index-stale.js"));
+      }
       response.writeHead(200, {
         "cache-control": relativePath === "sw.js" ? "no-store" : "no-cache",
         "content-type": contentType(relativePath),
@@ -642,6 +655,9 @@ async function createFixtureServer({
     },
     setPhotoListDelay(next) {
       photoListDelayMs = next;
+    },
+    setStalePrecacheHtml(next) {
+      serveStaleHtml = next;
     },
     releaseStalledMedia() {
       for (const response of stalledMediaResponses) response.destroy();
@@ -773,6 +789,61 @@ async function coverState(page) {
     };
   })()`);
 }
+
+test("app-shell precache rejects stale HTML and recovers from an old poisoned cache key", async () => {
+  const executable = await findBrowser();
+  assert.ok(executable, "Chromium is required to verify precache integrity");
+  await buildFixtureClient();
+  const fixture = await createFixtureServer({ fenceMode: "disabled", stalePrecacheHtml: true });
+  const browser = await launchBrowser(executable);
+  const page = await openPage(browser, "");
+  const install = `new Promise(async (resolve, reject) => {
+    const timeout = setTimeout(() => reject(new Error("Worker install timed out")), 10000);
+    try {
+      const registration = await navigator.serviceWorker.register("/sw.js", { updateViaCache: "none" });
+      const worker = registration.installing || registration.waiting || registration.active;
+      if (!worker) throw new Error("Missing registered worker");
+      const observe = () => {
+        if (worker.state === "activated" || worker.state === "redundant") {
+          clearTimeout(timeout);
+          resolve(worker.state);
+        }
+      };
+      worker.addEventListener("statechange", observe);
+      observe();
+    } catch (error) {
+      clearTimeout(timeout);
+      reject(error);
+    }
+  })`;
+  try {
+    await navigate(page, `${fixture.origin}/precache-probe.html`);
+    assert.equal(await page.evaluate(install), "redundant",
+      "a new worker must reject old HTML served during a rolling deployment");
+    assert.ok(fixture.stats.staleIndexHits > 0, "the install must actually request stale HTML");
+    fixture.setStalePrecacheHtml(false);
+    const html = await readFile(new URL("index.html", distRoot));
+    const legacyRevision = createHash("md5").update(html).digest("hex");
+    await page.evaluate(`(async () => {
+      const cache = await caches.open("workbox-precache-v2-" + location.origin + "/");
+      await cache.put("/index.html?__WB_REVISION__=${legacyRevision}",
+        new Response("<!doctype html><title>Old poisoned shell</title>"));
+    })()`);
+    assert.equal(await page.evaluate(install), "activated",
+      "a clean server response must recover without reusing the old cache key");
+    const cachedHtml = await page.evaluate(`(async () => {
+      const cache = await caches.open("workbox-precache-v2-" + location.origin + "/");
+      const keys = await cache.keys();
+      const key = keys.find(key => new URL(key.url).pathname === "/index.html");
+      return key ? (await cache.match(key)).text() : null;
+    })()`);
+    assert.equal(cachedHtml, html.toString(), "the active shell must match this build exactly");
+  } finally {
+    page.close();
+    await browser.dispose();
+    await fixture.close();
+  }
+});
 
 test("responsive galleries fill their container without clipping cards", async () => {
   const executable = await findBrowser();

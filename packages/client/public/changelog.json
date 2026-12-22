@@ -1,5 +1,15 @@
 [
   {
+    "id": "2026-12-22-pwa-shell-integrity",
+    "date": "2026-12-22",
+    "icon": "🔄",
+    "title": "修复更新后仍停留旧界面",
+    "type": "fix",
+    "desc": "新版离线应用壳校验实际页面内容，避免发布切换期间把旧页面缓存成新版。",
+    "details": "Service Worker 预缓存 index.html 时使用标准 SHA-256 integrity，并以相同内容摘要生成缓存 revision；旧版无完整性校验的缓存键不再复用。若部署切换时收到其他版本的 HTML，新 worker 安装明确失败，保留原可用版本，后续更新检查可重新安装，不会将旧页面标记为新版。独立 Chromium 回归复现旧实现错误激活，验证新实现拒绝错版页面并从已污染的旧键恢复。静态发布门禁同步校验构建 HTML、revision 与 integrity 一致，预缓存仍为 14 项，不扩大首包或媒体缓存。",
+    "seq": 1797912000000
+  },
+  {
     "id": "2026-12-22-responsive-gallery-edit-controls",
     "date": "2026-12-22",
     "icon": "📱",

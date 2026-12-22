@@ -4,6 +4,8 @@ import { VitePWA } from "vite-plugin-pwa";
 import type { WorkboxPlugin } from "workbox-core";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
 
 const appVersion = process.env.npm_package_version ?? "0.0.0";
 const buildTime = new Date().toISOString();
@@ -220,6 +222,16 @@ export default defineConfig({
       workbox: {
         cleanupOutdatedCaches: true,
         clientsClaim: false,
+        manifestTransforms: [async (manifest) => {
+          const shell = manifest.find((entry) => entry.url === "index.html");
+          if (!shell) throw new Error("Missing app shell in precache manifest");
+          const bytes = await readFile(path.join(clientDir, "dist", "index.html"));
+          const digest = createHash("sha256").update(bytes).digest();
+          // A new key also repairs shells cached without integrity by older workers.
+          shell.revision = digest.toString("hex");
+          shell.integrity = `sha256-${digest.toString("base64")}`;
+          return { manifest, warnings: [] };
+        }],
         importScripts: ["private-cache-fence.js"],
         globPatterns: [
           "index.html",

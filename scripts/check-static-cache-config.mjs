@@ -567,6 +567,15 @@ function checkHashedAssets(configPath) {
   ]) {
     if (!serviceWorker.includes(marker)) fail(configPath, `service worker is missing ${marker}`);
   }
+  const shellDigest = createHash("sha256")
+    .update(readFileSync(join(dirname(configPath), "index.html"))).digest();
+  const shellManifestEntry = serviceWorker.match(/\{url:"index\.html",[^}]+\}/)?.[0];
+  if (
+    !shellManifestEntry?.includes(`revision:"${shellDigest.toString("hex")}"`)
+    || !shellManifestEntry.includes(`integrity:"sha256-${shellDigest.toString("base64")}"`)
+  ) {
+    fail(configPath, "app-shell precache must bind its revision and integrity to the exact built HTML");
+  }
   if (serviceWorker.includes("COVER_NETWORK_TIMEOUT_MS")) {
     fail(configPath, "service worker contains an unresolved cover timeout identifier");
   }
