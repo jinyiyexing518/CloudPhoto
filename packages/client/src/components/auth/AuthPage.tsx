@@ -116,16 +116,24 @@ function AuthPanel({ onAuthIntent, basic = false }: AuthPageProps & { basic?: bo
   const loginTabRef = useRef<HTMLButtonElement>(null);
   const registerTabRef = useRef<HTMLButtonElement>(null);
 
-  const [loginUsername, setLoginUsername] = useState("");
-  const [loginPassword, setLoginPassword] = useState("");
+  const loginUsername = useRef<HTMLInputElement>(null);
+  const loginPassword = useRef<HTMLInputElement>(null);
 
   const handleLogin = async (event: FormEvent) => {
     event.preventDefault();
+    if (loading) return;
+    // Password managers can populate both fields without firing input/change.
+    const username = loginUsername.current?.value.trim();
+    const password = loginPassword.current?.value;
+    if (!username || !password) {
+      setError("请输入用户名和密码");
+      return;
+    }
     setError("");
     const finishAuth = onAuthIntent?.();
     setLoading(true);
     try {
-      await login(loginUsername.trim(), loginPassword);
+      await login(username, password);
     } catch (err) {
       setError(err instanceof Error ? err.message : "登录失败，请稍后重试");
     } finally {
@@ -200,73 +208,74 @@ function AuthPanel({ onAuthIntent, basic = false }: AuthPageProps & { basic?: bo
         </div>
       )}
 
-      {tab === "login" && (
-        <div
-          id="login-panel"
-          role="tabpanel"
-          aria-labelledby="login-tab"
+      <div
+        id="login-panel"
+        role="tabpanel"
+        aria-labelledby="login-tab"
+        hidden={tab !== "login"}
+      >
+        <form
+          className="auth-form"
+          onSubmit={handleLogin}
+          onInput={(event) =>
+            (event.target as HTMLInputElement).setCustomValidity("")
+          }
+          onInvalid={(event) => {
+            const input = event.target as HTMLInputElement;
+            input.setCustomValidity(input.id === "login-username" ? "请输入用户名" : "请输入密码");
+          }}
+          aria-busy={loading}
         >
-          <form
-            className="auth-form"
-            onSubmit={handleLogin}
-            onInput={(event) =>
-              (event.target as HTMLInputElement).setCustomValidity("")
-            }
-            onInvalid={(event) => {
-              const input = event.target as HTMLInputElement;
-              input.setCustomValidity(input.id === "login-username" ? "请输入用户名" : "请输入密码");
-            }}
-            aria-busy={loading}
-          >
+          <div className="auth-field">
+            <label htmlFor="login-username">用户名</label>
+            <input
+              ref={loginUsername}
+              id="login-username"
+              type="text"
+              placeholder="请输入用户名"
+              required
+              autoComplete="username"
+              inputMode="text"
+              autoCapitalize="none"
+              spellCheck={false}
+            />
+          </div>
+          {basic ? (
             <div className="auth-field">
-              <label htmlFor="login-username">用户名</label>
+              <label htmlFor="login-password">密码</label>
               <input
-                id="login-username"
-                type="text"
-                value={loginUsername}
-                onChange={(event) => setLoginUsername(event.target.value)}
-                placeholder="请输入用户名"
+                ref={loginPassword}
+                id="login-password"
+                type="password"
                 required
-                autoComplete="username"
-                inputMode="text"
-                autoCapitalize="none"
-                spellCheck={false}
+                autoComplete="current-password"
+                placeholder="请输入密码"
               />
             </div>
-            {basic ? (
-              <div className="auth-field">
-                <label htmlFor="login-password">密码</label>
-                <input
-                  id="login-password"
-                  type="password"
-                  required
-                  autoComplete="current-password"
-                  placeholder="请输入密码"
-                  value={loginPassword}
-                  onChange={(event) => setLoginPassword(event.target.value)}
-                />
-              </div>
-            ) : (
-              <PasswordField
-                id="login-password"
-                label="密码"
-                value={loginPassword}
-                onChange={setLoginPassword}
-                placeholder="请输入密码"
-                autoComplete="current-password"
-              />
-            )}
-            <button
-              className="auth-submit"
-              type="submit"
-              disabled={loading}
-              aria-busy={loading}
-            >
-              {loading ? "正在登录…" : "登录"}
-            </button>
-          </form>
-        </div>
-      )}
+          ) : (
+            <PasswordField
+              inputRef={loginPassword}
+              id="login-password"
+              label="密码"
+              placeholder="请输入密码"
+              autoComplete="current-password"
+            />
+          )}
+          <button
+            className="auth-submit"
+            type="submit"
+            onClick={() => {
+              // Autofill can also leave a previous custom validity message behind.
+              loginUsername.current?.setCustomValidity("");
+              loginPassword.current?.setCustomValidity("");
+            }}
+            disabled={loading}
+            aria-busy={loading}
+          >
+            {loading ? "正在登录…" : "登录"}
+          </button>
+        </form>
+      </div>
       {registrationOpened && (
         <Suspense
           fallback={tab === "register" ? (

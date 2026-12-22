@@ -1,16 +1,16 @@
 import { useState, type RefObject } from "react";
 
-interface PasswordFieldProps {
+type PasswordFieldProps = {
   id: string;
   label: string;
-  value: string;
-  onChange: (value: string) => void;
   placeholder: string;
   autoComplete: "current-password" | "new-password";
   descriptionId?: string;
   invalid?: boolean;
-  inputRef?: RefObject<HTMLInputElement>;
-}
+} & (
+  | { inputRef: RefObject<HTMLInputElement>; value?: never; onChange?: never }
+  | { inputRef?: RefObject<HTMLInputElement>; value: string; onChange: (value: string) => void }
+);
 
 export default function PasswordField({
   id,
@@ -34,7 +34,7 @@ export default function PasswordField({
           id={id}
           type={visible ? "text" : "password"}
           value={value}
-          onChange={(event) => onChange(event.target.value)}
+          onChange={onChange && ((event) => onChange(event.target.value))}
           placeholder={placeholder}
           required
           autoComplete={autoComplete}

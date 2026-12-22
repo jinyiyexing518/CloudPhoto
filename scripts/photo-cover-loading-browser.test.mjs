@@ -543,6 +543,14 @@ async function createFixtureServer({
     }
     if (url.pathname === "/api/auth/login" && request.method === "POST") {
       stats.logins++;
+      let body = "";
+      for await (const chunk of request) body += chunk;
+      const fields = JSON.parse(body);
+      if (fields.username !== "mobile-login" || fields.password !== "mobile-login") {
+        response.writeHead(400, { "content-type": "application/json" });
+        response.end(JSON.stringify({ error: "Wrong or missing fixture fields" }));
+        return;
+      }
       if (failWorkspaceOnce) await sleep(600);
       const token = jwt("mobile-login");
       response.writeHead(200, { "content-type": "application/json" });
@@ -974,6 +982,88 @@ async function submitMobileLogin(page) {
     document.querySelector("#login-panel form").requestSubmit();
   })()`);
 }
+
+test("mobile login uses the visibly autofilled fields even without input or change events", async () => {
+  const executable = await findBrowser();
+  assert.ok(executable);
+  await buildFixtureClient();
+  const fixture = await createFixtureServer({ fenceMode: "real" });
+  const browser = await launchBrowser(executable);
+  const page = await openPage(browser, "");
+  try {
+    await setViewport(page, 390, 844, true);
+    for (const path of ["/", "/online.html"]) {
+      await navigate(page, fixture.origin + path);
+      await waitFor(() => page.evaluate('!!document.querySelector("#login-panel form")'));
+      await page.evaluate(`(() => {
+        window.originalLoginDocument = true;
+        const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+        const username = document.querySelector("#login-username");
+        const password = document.querySelector("#login-password");
+        const submit = document.querySelector("#login-panel .auth-submit");
+        if (location.pathname !== "/") {
+          set.call(username, "outdated");
+          username.dispatchEvent(new InputEvent("input", { bubbles: true }));
+        } else {
+          submit.click();
+        }
+        set.call(username, "  mobile-login  ");
+        set.call(password, "mobile-login");
+        document.querySelector(".auth-password-toggle")?.click();
+        submit.click();
+      })()`);
+      await waitFor(() => page.evaluate('!!document.querySelector(".auth-error,.error-boundary-card,.photo-card")'));
+      assert.equal(await page.evaluate('document.querySelector(".auth-error,.error-boundary-card")?.innerText ?? ""'), "");
+      await waitForCards(page);
+      assert.equal(await page.evaluate("window.originalLoginDocument"), true);
+      await page.evaluate('document.querySelector("#user-menu-trigger").click()');
+      await waitFor(() => page.evaluate('!!document.querySelector(".user-menu-item--danger")'));
+      await page.evaluate('document.querySelector(".user-menu-item--danger").click()');
+      await waitFor(() => page.evaluate('!!document.querySelector("#login-panel form")'));
+    }
+    assert.equal(fixture.stats.logins, 2);
+    assert.equal(fixture.stats.recoveryNavigations, 0);
+  } finally {
+    page.close();
+    await browser.dispose();
+    await fixture.close();
+  }
+});
+
+test("a rejected phone sign-in preserves the filled fields and a corrected password can be submitted", async () => {
+  const executable = await findBrowser();
+  assert.ok(executable);
+  await buildFixtureClient();
+  const fixture = await createFixtureServer({ fenceMode: "real" });
+  const browser = await launchBrowser(executable);
+  const page = await openPage(browser, "");
+  try {
+    await setViewport(page, 390, 844, true);
+    await navigate(page, fixture.origin);
+    await waitFor(() => page.evaluate('!!document.querySelector("#login-panel form")'));
+    await page.evaluate(`(() => {
+      const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+      set.call(document.querySelector("#login-username"), "mobile-login");
+      set.call(document.querySelector("#login-password"), " mobile-login ");
+      document.querySelector("#login-panel form").requestSubmit();
+    })()`);
+    await waitFor(() => page.evaluate('!!document.querySelector(".auth-error")'));
+    assert.equal(await page.evaluate(`document.querySelector("#login-username").value === "mobile-login"
+      && document.querySelector("#login-password").value === " mobile-login "`), true);
+    await page.evaluate(`(() => {
+      const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+      set.call(document.querySelector("#login-password"), "mobile-login");
+      document.querySelector("#login-panel form").requestSubmit();
+    })()`);
+    await waitForCards(page);
+    assert.equal(fixture.stats.logins, 2);
+    assert.equal(fixture.stats.recoveryNavigations, 0);
+  } finally {
+    page.close();
+    await browser.dispose();
+    await fixture.close();
+  }
+});
 
 test("refused input focus or a failed sign-in UI still leaves a working phone login and registration", async () => {
   const executable = await findBrowser();
