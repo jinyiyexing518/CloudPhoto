@@ -3,7 +3,7 @@ import { getDangerousOperationSnapshot } from "./dangerousOperationGate.ts";
 export const PWA_UPDATE_READY_EVENT = "cloudphoto-pwa-update-ready";
 export const PWA_OFFLINE_READY_EVENT = "cloudphoto-pwa-offline-ready";
 
-export interface PwaUpdateBrowserWindow extends EventTarget {
+export interface PwaUpdateBrowserWindow extends EventTarget, Partial<Pick<Window, "document" | "fetch" | "navigator">> {
   __CF_PWA_UPDATE_READY__?: boolean;
   __CF_UPDATE_SW__?: (reloadPage?: boolean) => Promise<void>;
   __CF_SW_REGISTRATION__?: ServiceWorkerRegistration;
@@ -13,48 +13,20 @@ export interface PwaUpdateBrowserWindow extends EventTarget {
 
 export type PwaUpdateActivationResult =
   | "updated"
+  | "offline"
   | "blocked-transferring"
   | "missing-updater"
   | "timed-out";
 
-export type PwaUpdatePreparationResult = "ready" | "missing-updater" | "timed-out" | "blocked-transferring";
+export type PwaUpdatePreparationResult = "ready" | "network-ready" | "missing-updater" | "timed-out" | "blocked-transferring";
 
-// A browser can delay update() for over 1.5s immediately after registration.
-const UPDATE_ACTIVATION_TIMEOUT_MS = 6_000;
-
-function bounded<T>(promise: Promise<T>): Promise<T | "timed-out"> {
-  return new Promise((resolve, reject) => {
-    const timeout = setTimeout(() => resolve("timed-out"), UPDATE_ACTIVATION_TIMEOUT_MS);
-    promise.then(
-      (value) => {
-        clearTimeout(timeout);
-        resolve(value);
-      },
-      (error) => {
-        clearTimeout(timeout);
-        reject(error);
-      },
-    );
-  });
-}
-
-function waitForTransition(
-  target: EventTarget,
-  event: string,
-  ready: () => boolean,
-): Promise<"ready" | "timed-out"> {
-  return new Promise((resolve) => {
-    const finish = (result: "ready" | "timed-out") => {
-      clearTimeout(timeout);
-      target.removeEventListener(event, listener);
-      resolve(result);
-    };
-    const listener = () => {
-      if (ready()) finish("ready");
-    };
-    const timeout = setTimeout(() => finish("timed-out"), UPDATE_ACTIVATION_TIMEOUT_MS);
-    target.addEventListener(event, listener);
-  });
+export async function loadPwaUpdatePolicy() {
+  try {
+    return await import("./updateCheckPolicy.ts");
+  } catch (error) {
+    console.warn("[PWA] Update checks unavailable:", error);
+    return null;
+  }
 }
 
 export function markPwaUpdateReady(target: PwaUpdateBrowserWindow): void {
@@ -66,14 +38,25 @@ export function isPwaUpdateReady(target: PwaUpdateBrowserWindow): boolean {
   return target.__CF_PWA_UPDATE_READY__ === true;
 }
 
+export async function announcePwaUpdate(target: PwaUpdateBrowserWindow): Promise<void> {
+  if (isPwaUpdateReady(target)) return;
+  const policy = await loadPwaUpdatePolicy();
+  if (policy && await policy.compareAppShell(target) !== "current" && !isPwaUpdateReady(target)) {
+    markPwaUpdateReady(target);
+  }
+}
+
 export async function activatePwaUpdate(
   target: PwaUpdateBrowserWindow,
 ): Promise<PwaUpdateActivationResult> {
+  const offline = () => target.navigator?.onLine === false;
   if (getDangerousOperationSnapshot().active) return "blocked-transferring";
+  if (offline()) return "offline";
   const prepared = await preparePwaUpdateForRefresh(target);
-  if (prepared !== "ready") return prepared;
+  if (prepared !== "ready" && prepared !== "network-ready") return prepared;
   if (!target.__CF_HARD_REFRESH__) return "missing-updater";
   if (getDangerousOperationSnapshot().active) return "blocked-transferring";
+  if (offline()) return "offline";
   target.__CF_HARD_REFRESH__();
   return "updated";
 }
@@ -81,31 +64,11 @@ export async function activatePwaUpdate(
 export async function preparePwaUpdateForRefresh(
   target: PwaUpdateBrowserWindow,
 ): Promise<PwaUpdatePreparationResult> {
-  const container = target.__CF_SW_CONTAINER__;
-  const registration = target.__CF_SW_REGISTRATION__
-    ?? (container?.controller ? await bounded(container.getRegistration()) : undefined);
-  if (registration === "timed-out") return "timed-out";
-  if (!registration) return "missing-updater";
-  if (!registration.waiting && !registration.installing) {
-    if (await bounded(registration.update()) === "timed-out") return "timed-out";
-  }
-
-  const installingWorker = registration.installing;
-  if (!registration.waiting && installingWorker?.state === "installing") {
-    const installResult = await waitForTransition(
-      installingWorker, "statechange", () => installingWorker.state !== "installing",
-    );
-    if (installResult === "timed-out") return "timed-out";
-  }
-  const waitingWorker = registration.waiting;
-  if (!waitingWorker) return "ready";
-  if (!container) return "missing-updater";
-  if (getDangerousOperationSnapshot().active) return "blocked-transferring";
-
-  // With clientsClaim disabled, a first-load tab won't get controllerchange.
-  const activated = container.controller === null
-    ? waitForTransition(waitingWorker, "statechange", () => waitingWorker.state === "activated")
-    : waitForTransition(container, "controllerchange", () => true);
-  waitingWorker.postMessage({ type: "SKIP_WAITING" });
-  return activated;
+  const policy = await loadPwaUpdatePolicy();
+  if (!policy) return "missing-updater";
+  const result = await policy.prepareWorker(target);
+  // Some mobile workers cannot finish activation until this document leaves.
+  // The recovery URL bypasses the old shell, but only use it after verifying a different live entry.
+  if (result === "timed-out" && await policy.compareAppShell(target) === "changed") return "network-ready";
+  return result;
 }

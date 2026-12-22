@@ -731,6 +731,21 @@ const http = await import(httpUrl);
     "caller timeout must not wait for a first-load hedge chunk",
   );
   assert.equal(apiCalls, 0, "an aborted hedge chunk load must not start either route");
+  const unavailablePolicy = "data:text/javascript,throw%20new%20Error('unavailable')";
+  const fallbackHttp = await importTypeScript(
+    "packages/client/src/services/http.ts",
+    (source) => source
+      .replace('"../utils/apiBase"', JSON.stringify(apiBaseUrl))
+      .replace('"./authScope"', JSON.stringify(authScopeUrl))
+      .replace('"./apiRoutingPolicy"', JSON.stringify(routingPolicyUrl))
+      .replace('"./apiHedgePolicy"', JSON.stringify(unavailablePolicy)),
+  );
+  const session = await fallbackHttp.fetchWithTimeout(
+    "https://cloudphoto-api.azurewebsites.net/api/auth/me",
+    { method: "GET" },
+  );
+  assert.equal(session.status, 200);
+  assert.equal(apiCalls, 1, "a failed optimization must still allow one ordinary session read");
   window.location.origin = previousOrigin;
   window.location.hostname = previousHostname;
 }

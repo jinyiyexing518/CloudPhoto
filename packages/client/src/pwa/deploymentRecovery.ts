@@ -13,6 +13,7 @@ const RECOVERY_STORAGE_KEY = "cf_deployment_recovery_v1";
 const RECOVERY_INTENT_KEY = "cf_deployment_recovery_intent_v1";
 const RECOVERY_QUERY_KEY = "__cf_reload";
 const ALLOWED_TABS = new Set(["timeline", "folder", "moments", "map", "capsule", "story"]);
+const viteErrors = new WeakSet<Error>();
 
 export type DeploymentRecoveryStatus =
   | "idle"
@@ -55,6 +56,7 @@ interface CoordinatorOptions {
   target: EventTarget;
   storage: RecoveryStorage | null;
   buildId: string;
+  recoveryNavigation?: boolean;
   origin: string;
   isOnline: () => boolean;
   getDangerousOperationSnapshot: () => DangerousOperationSnapshot;
@@ -139,8 +141,8 @@ export function classifyDeploymentChunkFailure(
     if (url.origin !== origin || !url.pathname.startsWith("/assets/")) continue;
     const pathSegments = url.pathname.split("/");
     const fileName = pathSegments[pathSegments.length - 1] ?? "";
-    // AuthPage has an inline fallback for this optional install affordance.
-    if (fileName.startsWith("PwaInstallEntry-")) continue;
+    // Optional helpers have their own fallback and must never navigate the page.
+    if (/^(PwaInstallEntry|privateCachePurge|apiHedgePolicy|updateCheckPolicy)-/.test(fileName)) continue;
     const match = fileName.match(/-([A-Za-z0-9_-]{8,})\.(js|css)$/);
     if (!match) continue;
     const kind = match[2] as "js" | "css";
@@ -153,7 +155,7 @@ export function classifyDeploymentChunkFailure(
     };
   }
   if (
-    options.trustedVitePreloadEvent
+    (options.trustedVitePreloadEvent || (value instanceof Error && viteErrors.has(value)))
     && /^importing a module script failed\.?$/i.test(message.trim())
   ) {
     return {
@@ -239,7 +241,9 @@ export function createDeploymentRecoveryCoordinator(options: CoordinatorOptions)
     for (const listener of stateListeners) listener(next);
   };
 
-  const canRefresh = () => {
+  const canAutoRefresh = () => !options.recoveryNavigation && !!options.getNavigationIntent?.();
+  const canRefresh = (manual: boolean) => {
+    if (!manual && !canAutoRefresh()) return false;
     if (options.getDangerousOperationSnapshot().active) {
       setState(manualRecoveryState("blocked-operation", "新版资源已发布，当前操作完成后刷新"));
       return false;
@@ -252,7 +256,7 @@ export function createDeploymentRecoveryCoordinator(options: CoordinatorOptions)
   };
 
   const attemptRecovery = async (manual: boolean) => {
-    if (disposed || recoveryInFlight || !canRefresh()) return;
+    if (disposed || recoveryInFlight || !canRefresh(manual)) return;
     const failure = pendingFailure;
     const record = readRecord(options.storage);
     const attemptId = failure
@@ -282,7 +286,7 @@ export function createDeploymentRecoveryCoordinator(options: CoordinatorOptions)
         console.error("[DeploymentRecovery] Service worker activation failed:", error);
       }
     }
-    if (disposed || !canRefresh()) {
+    if (disposed || !canRefresh(manual)) {
       recoveryInFlight = false;
       return;
     }
@@ -309,6 +313,12 @@ export function createDeploymentRecoveryCoordinator(options: CoordinatorOptions)
       trustedVitePreloadEvent: event?.type === "vite:preloadError",
     });
     if (!failure) return false;
+    // Before workspace mount (including session restore), let the import reject
+    // locally. Never queue a reload to fire as soon as authentication finishes.
+    if (!canAutoRefresh()) {
+      if (event?.type === "vite:preloadError" && value instanceof Error) viteErrors.add(value);
+      return false;
+    }
     event?.preventDefault();
     console.error("[DeploymentRecovery] Deployment chunk failed:", value);
     if (!pendingFailure) pendingFailure = failure;
@@ -363,12 +373,13 @@ function hardRefreshLocation(target: RecoveryTarget): void {
   target.location.replace(url.toString());
 }
 
-function clearRecoveryQuery(target: RecoveryTarget): void {
-  if (!target.location || !target.history) return;
+function clearRecoveryQuery(target: RecoveryTarget): boolean {
+  if (!target.location || !target.history) return false;
   const url = new URL(target.location.href);
-  if (!url.searchParams.has(RECOVERY_QUERY_KEY)) return;
+  if (!url.searchParams.has(RECOVERY_QUERY_KEY)) return false;
   url.searchParams.delete(RECOVERY_QUERY_KEY);
   target.history.replaceState(target.history.state, "", url.toString());
+  return true;
 }
 
 function recoveryStorage(target: RecoveryTarget): RecoveryStorage | null {
@@ -385,13 +396,14 @@ export function installDeploymentRecovery(
   buildId = `${__APP_VERSION__}:${__APP_BUILD_TIME__}`,
 ): void {
   if (installedCoordinator) return;
-  clearRecoveryQuery(target);
+  const recoveryNavigation = clearRecoveryQuery(target);
   target.__CF_HARD_REFRESH__ = () => hardRefreshLocation(target);
   const storage = recoveryStorage(target);
   installedCoordinator = createDeploymentRecoveryCoordinator({
     target,
     storage,
     buildId,
+    recoveryNavigation,
     origin: target.location?.origin ?? window.location.origin,
     isOnline: () => target.navigator?.onLine !== false,
     getDangerousOperationSnapshot,

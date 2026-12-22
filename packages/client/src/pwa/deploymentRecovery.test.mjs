@@ -66,6 +66,8 @@ function createFixture({
   storage = new MemoryStorage(),
   updater = true,
   onPrepare,
+  getNavigationIntent = () => ({ activeTab: "folder" }),
+  recoveryNavigation = false,
 } = {}) {
   const target = new EventTarget();
   const gate = createDangerousOperationGate(active);
@@ -79,6 +81,7 @@ function createFixture({
     target,
     storage,
     buildId,
+    recoveryNavigation,
     origin: "https://cloudphotos.top",
     isOnline: () => currentlyOnline,
     getDangerousOperationSnapshot: gate.getSnapshot,
@@ -92,7 +95,7 @@ function createFixture({
     hardRefresh: () => {
       calls.hardRefresh += 1;
     },
-    getNavigationIntent: () => ({ activeTab: "folder" }),
+    getNavigationIntent,
     saveNavigationIntent: (intent) => {
       calls.intents.push(intent);
     },
@@ -169,6 +172,35 @@ test("trusted Vite preload event recovers URL-less Safari module failures", asyn
   assert.equal(fixture.calls.hardRefresh, 1);
 });
 
+test("a Safari import failure during authentication cannot queue a reload after sign-in", async () => {
+  let workspace = null;
+  const fixture = createFixture({ active: true, getNavigationIntent: () => workspace });
+  const payload = new TypeError("Importing a module script failed.");
+  const event = new FakePreloadErrorEvent(payload);
+  fixture.target.dispatchEvent(event);
+  assert.equal(event.defaultPrevented, false, "the lazy loader must receive the original rejection");
+  assert.equal(classifyDeploymentChunkFailure(payload, "https://cloudphotos.top")?.kind, "js");
+  workspace = { activeTab: "timeline" };
+  fixture.gate.setActive(false);
+  fixture.goOnline();
+  await flushRecovery();
+  assert.equal(fixture.coordinator.getState().status, "idle");
+  assert.equal(fixture.calls.prepareUpdate, 0);
+  assert.equal(fixture.calls.hardRefresh, 0);
+});
+
+test("a recovery document cannot auto-navigate again even with a fresh storage and another failed import", async () => {
+  const fixture = createFixture({ recoveryNavigation: true });
+  fixture.target.dispatchEvent(new FakePreloadErrorEvent(
+    new TypeError(`Failed to fetch dynamically imported module: ${OLD_FOLDER_CHUNK}`),
+  ));
+  await flushRecovery();
+  assert.equal(fixture.calls.hardRefresh, 0);
+  fixture.coordinator.requestManualRefresh();
+  await flushRecovery();
+  assert.equal(fixture.calls.hardRefresh, 1);
+});
+
 test("old FolderView hash 404 performs one update-aware hard refresh", async () => {
   const fixture = createFixture();
   const first = new FakePreloadErrorEvent(
@@ -202,8 +234,12 @@ test("old FolderView hash 404 performs one update-aware hard refresh", async () 
 test("a timed-out worker preparation leaves stale-chunk recovery actionable without refreshing", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const pwaWindow = new EventTarget();
+  const started = Promise.withResolvers();
   pwaWindow.__CF_SW_REGISTRATION__ = {
-    update: async () => new Promise(() => {}),
+    update: async () => {
+      started.resolve();
+      return new Promise(() => {});
+    },
     installing: null,
     waiting: null,
   };
@@ -214,6 +250,7 @@ test("a timed-out worker preparation leaves stale-chunk recovery actionable with
   fixture.target.dispatchEvent(new FakePreloadErrorEvent(
     new TypeError(`Failed to fetch dynamically imported module: ${OLD_FOLDER_CHUNK}`),
   ));
+  await started.promise;
   t.mock.timers.tick(6_000);
   t.mock.timers.reset();
   await flushRecovery();

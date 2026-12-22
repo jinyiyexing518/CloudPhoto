@@ -280,6 +280,15 @@ export default defineConfig({
                 cacheWillUpdate: usableAppCode,
                 requestWillFetch: async ({ request, state }) =>
                   state?.retryAppCode ? new Request(request, { cache: "reload" }) : request,
+                fetchDidSucceed: async ({ request, response }) => {
+                  // A temporary HTML fallback must not turn login into a document reload.
+                  if (request.cache !== "reload" && response.status === 200
+                    && /\.(js|css)$/.test(new URL(request.url).pathname)
+                    && /^text\/html\b/i.test(response.headers.get("content-type") ?? "")) {
+                    return fetch(request, { cache: "reload" });
+                  }
+                  return response;
+                },
               }],
               expiration: {
                 maxEntries: 80,

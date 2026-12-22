@@ -508,6 +508,7 @@ function AppContent() {
   const [settingsFocusItemId, setSettingsFocusItemId] = useState<string | undefined>(undefined);
   const [showInstallGuide, setShowInstallGuide] = useState(false);
   const [updateReady, setUpdateReady] = useState<boolean>(() => isPwaUpdateReady(window as PwaUpdateBrowserWindow));
+  const [updatingApp, setUpdatingApp] = useState(false);
   const [installBannerDismissed, setInstallBannerDismissed] = useState<boolean>(() => localStorage.getItem(INSTALL_BANNER_DISMISSED_KEY) === "1");
   const pwaInstall = usePwaInstall();
   const canInstall = pwaInstall.mode === "native";
@@ -2290,23 +2291,32 @@ function AppContent() {
   };
 
   const handleRefreshToUpdate = async () => {
-    const result = await activatePwaUpdate(window as PwaUpdateBrowserWindow);
-    if (result === "blocked-transferring") {
-      showToast("传输进行中，请在传输完成后更新", "info");
-      return;
+    if (updatingApp) return;
+    setUpdatingApp(true);
+    try {
+      const result = await activatePwaUpdate(window as PwaUpdateBrowserWindow);
+      if (result === "blocked-transferring") {
+        showToast("传输进行中，请在传输完成后更新", "info");
+        return;
+      }
+      if (result === "missing-updater") {
+        showToast("更新服务暂不可用，请稍后再试", "error");
+        return;
+      }
+      if (result === "offline" || result === "timed-out") {
+        showToast(result === "offline" ? "联网后再更新" : "更新超时，可继续浏览", "error");
+        return;
+      }
+      setUpdateReady(false);
+    } catch {
+      showToast("更新失败，可继续浏览", "error");
+    } finally {
+      setUpdatingApp(false);
     }
-    if (result === "missing-updater") {
-      showToast("更新服务暂不可用，请稍后再试", "error");
-      return;
-    }
-    if (result === "timed-out") {
-      showToast("更新超时，请稍后重试", "error");
-      return;
-    }
-    setUpdateReady(false);
   };
 
   const handleLaterUpdate = () => {
+    (window as PwaUpdateBrowserWindow).__CF_PWA_UPDATE_READY__ = false;
     setUpdateReady(false);
   };
 
@@ -2810,10 +2820,10 @@ function AppContent() {
           <div className="pwa-update-banner">
             <span>{transferring ? "检测到新版本，传输完成后可更新。" : "检测到新版本，点击即可更新。"}</span>
             <div className="pwa-install-actions">
-              <button disabled={transferring} onClick={() => void handleRefreshToUpdate()}>
-                {transferring ? "传输完成后更新" : "立即更新"}
+              <button disabled={transferring || updatingApp} onClick={() => void handleRefreshToUpdate()}>
+                {transferring ? "传输完成后更新" : updatingApp ? "正在更新…" : "立即更新"}
               </button>
-              <button className="pwa-install-later" onClick={handleLaterUpdate}>稍后提醒</button>
+              <button className="pwa-install-later" disabled={updatingApp} onClick={handleLaterUpdate}>稍后提醒</button>
             </div>
           </div>
         )}

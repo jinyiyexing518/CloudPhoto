@@ -170,7 +170,8 @@ SWA 与 Nginx 模板统一使用 `Strict-Transport-Security: max-age=31536000; i
 - **空相册首次引导** — 空图库直接引导上传第一张照片，不加载照片查看器或空筛选栏；上传卡片支持键盘操作
 - **传输进度横幅** — 上传、下载、回收站 mutation、批量 mutation、文件夹重命名与历史维护任务共用固定横幅；文件夹重命名明确显示 `旧名称 → 新名称`，未知服务端进度时不伪造百分比
 - **跨部署 lazy chunk 自恢复** — 每次生产发布保留最多 24 代、合计不超过 64 MiB 的历史 hashed JS/CSS；首次迁移也会从受 pin 的当前生产 HTML 出发，同源递归抓取其完整 hashed JS/CSS 原始字节，因此发布瞬间仍由旧 active Service Worker 控制的应用壳不会丢失当前代依赖。未来超出窗口的可信同源 chunk 失败再由 React 启动前恢复器最多自动恢复一次。上传、下载、语音、批量、回收站、维护或文件夹重命名期间不激活 waiting worker、不刷新，任务结束后才继续；每个 Tab 使用独立错误边界，界面不显示 chunk URL、SAS 或技术错误
-- **手机登录恢复** — 可选安装入口失败只显示手动安装指引。登录和注册提交期间不切换版本；恢复导航直接请求线上页面，错误类型的 JS/CSS 缓存按文件修复，普通渲染错误在原地重试。
+- **手机登录恢复** — 登录、注册和会话恢复期间，代码加载失败不会自动刷新页面或排队等提交后刷新。后台缓存清理失败时暂停私有缓存，线路优化模块不可用时改用普通串行请求。只在工作区已挂载时允许一次自动恢复；恢复页面即使丢失会话存储也不会再次自动刷新。
+- **更新卡住时联网恢复** — 更新信号会先比较当前页面和线上入口，同一版本不重复提示。更新超时后，只有确认同源入口不同、在线且没有登录或传输任务时，才通过 `__cf_reload` 绕过旧离线页面；不会注销 Service Worker 或清空账号数据。
 - **返回顶部按钮** — 滚动 500px 后出现悬浮圆形按钮，一键平滑回顶；侧边栏锁定滚动时隐藏
 - **窗口聚焦自动刷新** — 切回应用时按工作区静默刷新照片页序列（同一完整工作区 5 分钟内不重复，进行中的分页也不重启），多设备编辑无需手动刷新
 - **键盘快捷键** — R=刷新；1–6=切换 Tab；S=切换侧边栏；Backspace/Delete=清空筛选；?=快捷键速查表；Esc=关闭任意浮层；输入、按钮、链接、可编辑控件、IME、已处理事件与打开的模态层均不会触发背景快捷键，长按 R/数字也不会重复刷新或切换
@@ -715,7 +716,7 @@ Production Health 只把 Azure upload step 与紧随其后的 exact-SHA receipt 
 - 部署前读取线上 `deployment-assets.json` 并按 SHA-256 拉回历史 JS/CSS；每次 workflow run 使用独立代次 ID，只保留最近 24 个完整代次、64 MiB 唯一字节，最旧代次整体淘汰，拒绝 source map、越界路径、摘要不符和显式撤销代次。首次迁移在固定 HTML 骨架和 512 资源上限内递归抓取当前生产入口可达的同源 hashed JS/CSS 原始字节，同时从固定历史 commit 确定性重建实证缺失的旧 CSS；两类 bootstrap 代次任一无法装入预算即拒绝发布，此后 JS/CSS 均保留线上原始字节，不使用旧 hash alias
 - `/deployment-assets.json`、SPA shell 与 Service Worker 均禁止长期缓存；随机缺失的 `.js`/`.css` 必须返回 404 JSON 而不是 SPA HTML，主域 Nginx 原样透传 SWA 状态与 MIME
 - SPA shell、Service Worker 和注册入口每次重验证；注册在首屏 render 后等待 `load` + idle，后台 update policy 只在可见在线时按 5/15 分钟周期检查，并合并前台重复触发
-- Service Worker 首装只预缓存 HTML、10.79 kB 登录样式、约 35 kB 入口 JS、React、注册运行时与 1.04 kB update policy（约 195.34 KiB）；工作区 JS/CSS、注册/群组对话框与图库等动态 chunk 首次使用后进入 `app-code-v1`，相较原始 894.44 KiB 首装资源减少约 78%
+- Service Worker 首装只预缓存 HTML、登录样式与入口 JS、React、最小缓存清理、注册运行时及延迟执行的更新策略等 14 项（约 198 KiB）；工作区 JS/CSS、注册/群组对话框与图库等动态 chunk 首次使用后进入 `app-code-v1`，相较原始 894.44 KiB 首装资源减少约 78%
 - manifest、静态图标与 `changelog.json` 使用短缓存并重验证；`.webmanifest` 明确返回 `application/manifest+json`
 - `packages/client/public/staticwebapp.config.json` 会由 Vite 复制到 `dist` 根目录；CI 同时验证源配置、部署产物和资源文件名
 - `cloudphotos.top` 的 Nginx 前端反代透传 SWA 的 `Cache-Control`，不重复覆盖

@@ -298,15 +298,19 @@ async function createFixtureServer({
   metadataGate,
   stalePrecacheHtml = false,
   failWorkspaceOnce = false,
+  failCacheSupport = false,
 } = {}) {
   let mediaMode = initialMediaMode;
   let photoListDelayMs = initialPhotoListDelayMs;
   let serveStaleHtml = stalePrecacheHtml;
+  let stuckUpdate = false;
   const stalledMediaResponses = new Set();
   const stats = {
     logins: 0,
     recoveryNavigations: 0,
     workspaceFailures: 0,
+    supportFailures: 0,
+    updateChecks: 0,
     apiPhotos: 0,
     catalogPages: [],
     shareLists: 0,
@@ -516,6 +520,19 @@ async function createFixtureServer({
   const server = http.createServer(async (request, response) => {
     const url = new URL(request.url, "http://localhost");
     if (url.pathname === "/" && url.searchParams.has("__cf_reload")) stats.recoveryNavigations++;
+    if (stuckUpdate && url.pathname === "/sw.js") {
+      response.writeHead(200, { "content-type": "text/javascript", "cache-control": "no-store" });
+      response.end(`self.addEventListener("message", e => {
+        if (e.data?.type === "SKIP_WAITING") e.source.postMessage("fixture-still-waiting");
+      })`);
+      return;
+    }
+    if (failCacheSupport && stats.recoveryNavigations < 2 && /^\/assets\/privateCachePurge-.*\.js$/.test(url.pathname)) {
+      stats.supportFailures++;
+      response.writeHead(503, { "cache-control": "no-store" });
+      response.end("temporarily unavailable");
+      return;
+    }
     if (url.pathname === "/api/auth/login" && request.method === "POST") {
       stats.logins++;
       if (failWorkspaceOnce) await sleep(600);
@@ -698,7 +715,18 @@ async function createFixtureServer({
     }
     const relativePath = url.pathname === "/" ? "index.html" : url.pathname.slice(1);
     try {
+      if (stuckUpdate && relativePath === "assets/index-next2026.js") {
+        const html = await readFile(new URL("index.html", distRoot), "utf8");
+        const entry = html.match(/src="(\/assets\/index-[\w-]+\.js)"/)[1];
+        response.writeHead(200, { "content-type": "text/javascript" });
+        response.end(`import ${JSON.stringify(entry)};`);
+        return;
+      }
       let body = await readFile(new URL(relativePath, distRoot));
+      if (stuckUpdate && relativePath === "index.html") {
+        if (url.pathname === "/index.html") stats.updateChecks++;
+        body = Buffer.from(body.toString().replace(/index-[\w-]+\.js/g, "index-next2026.js"));
+      }
       if (relativePath === "index.html" && serveStaleHtml) {
         stats.staleIndexHits += 1;
         body = Buffer.from(body.toString().replace(/index-[\w-]+\.js/g, "index-stale.js"));
@@ -719,6 +747,9 @@ async function createFixtureServer({
   return {
     origin: `http://127.0.0.1:${address.port}`,
     stats,
+    publishStuckUpdate() {
+      stuckUpdate = true;
+    },
     setMediaMode(next) {
       mediaMode = next;
     },
@@ -926,7 +957,7 @@ async function submitMobileLogin(page) {
   })()`);
 }
 
-test("mobile login survives a missing workspace chunk without resubmitting credentials", async () => {
+test("mobile login survives a bad workspace stylesheet without reloading or resubmitting credentials", async () => {
   const executable = await findBrowser();
   assert.ok(executable, "Chromium is required to verify mobile login");
   await buildFixtureClient();
@@ -942,9 +973,8 @@ test("mobile login survives a missing workspace chunk without resubmitting crede
     await ensureServiceWorkerControl(page, fixture.origin);
     await waitFor(() => page.evaluate("!!window.__CF_SW_REGISTRATION__"));
     await submitMobileLogin(page);
-    await waitFor(() => page.evaluate(`document.querySelector(".deployment-recovery-notice")?.textContent.includes("超时")
-      || (sessionStorage.getItem("recovered") === "yes"
-        && !!document.querySelector("#login-panel, .photo-thumbnail .img-loaded, .error-boundary-card"))`));
+    await waitFor(() => page.evaluate(`!!document.querySelector(".photo-thumbnail .img-loaded, .error-boundary-card")
+      || sessionStorage.getItem("recovered") === "yes"`));
     const result = await page.evaluate(`({
       gallery: !!document.querySelector(".photo-thumbnail .img-loaded"),
       styled: getComputedStyle(document.querySelector(".photo-grid") || document.body).display === "grid",
@@ -954,8 +984,79 @@ test("mobile login survives a missing workspace chunk without resubmitting crede
     })`);
     assert.equal(fixture.stats.workspaceFailures, 1);
     assert.equal(fixture.stats.logins, 1);
-    assert.deepEqual(result, { gallery: true, styled: true, prompt: false, queryRemoved: true, recovered: "yes" });
-    assert.equal(fixture.stats.recoveryNavigations, 1, "hard refresh must reach the network, not the old SW shell");
+    assert.deepEqual(result, { gallery: true, styled: true, prompt: false, queryRemoved: true, recovered: null });
+    assert.equal(fixture.stats.recoveryNavigations, 0);
+  } finally {
+    page.close();
+    await browser.dispose();
+    await fixture.close();
+  }
+});
+
+test("mobile login never reloads for a background cache failure even with per-document storage", async () => {
+  const executable = await findBrowser();
+  assert.ok(executable);
+  await buildFixtureClient();
+  const fixture = await createFixtureServer({ failCacheSupport: true });
+  const browser = await launchBrowser(executable);
+  const page = await openPage(browser, `
+    delete Navigator.prototype.serviceWorker;
+    if (location.origin === ${JSON.stringify(fixture.origin)}) sessionStorage.removeItem("cf_deployment_recovery_v1");
+  `);
+  try {
+    await setViewport(page, 390, 844, true);
+    await navigate(page, fixture.origin);
+    await waitFor(() => fixture.stats.supportFailures > 0);
+    await waitFor(() => page.evaluate('!!document.querySelector("#login-username")'));
+    await sleep(500);
+    assert.equal(fixture.stats.recoveryNavigations, 0, "optional startup code must never navigate away from login");
+    await submitMobileLogin(page);
+    await waitForCards(page);
+    assert.equal(fixture.stats.logins, 1);
+    assert.equal(fixture.stats.recoveryNavigations, 0);
+    assert.equal(await page.evaluate('document.body.innerText.includes("刷新新版")'), false);
+  } finally {
+    page.close();
+    await browser.dispose();
+    await fixture.close();
+  }
+});
+
+test("one explicit update can leave a stuck worker and the current login stops offering the same update", async () => {
+  const executable = await findBrowser();
+  assert.ok(executable);
+  await buildFixtureClient();
+  const fixture = await createFixtureServer({ fenceMode: "real" });
+  const browser = await launchBrowser(executable);
+  const page = await openPage(browser, `
+    navigator.serviceWorker.addEventListener("message", event => {
+      if (event.data === "fixture-still-waiting") window.waitingMessage = true;
+    });
+  `);
+  try {
+    await setViewport(page, 390, 844, true);
+    await navigate(page, fixture.origin);
+    await ensureServiceWorkerControl(page, fixture.origin);
+    await waitFor(() => page.evaluate("!!window.__CF_SW_REGISTRATION__"));
+    fixture.publishStuckUpdate();
+    await page.evaluate("window.__CF_SW_REGISTRATION__.update().then(() => true)");
+    const updateButton = '[aria-label="立即更新应用"]';
+    await waitFor(() => page.evaluate(`!!document.querySelector('${updateButton}')`));
+    assert.equal(fixture.stats.recoveryNavigations, 0, "discovering an update must never reload a form");
+    await page.evaluate(`document.querySelector('${updateButton}').click()`);
+    await waitFor(() => page.evaluate("window.waitingMessage === true"));
+    await waitFor(() => page.evaluate(`!!document.querySelector(".auth-error")
+      || (document.querySelector('script[type=module]')?.src.endsWith("/index-next2026.js")
+        && !!window.__CF_SW_REGISTRATION__ && !!document.querySelector(".auth-install-button"))`));
+    assert.equal(await page.evaluate('document.querySelector(".auth-error")?.innerText ?? ""'), "");
+    assert.equal(fixture.stats.recoveryNavigations, 1);
+    await waitFor(() => fixture.stats.updateChecks >= 2);
+    assert.equal(await page.evaluate(`!!document.querySelector('${updateButton}')`), false);
+    assert.equal(await page.evaluate('location.search.includes("__cf_reload")'), false);
+    await submitMobileLogin(page);
+    await waitForCards(page);
+    assert.equal(fixture.stats.logins, 1);
+    assert.equal(await page.evaluate('!!document.querySelector(".pwa-update-banner,.deployment-recovery-notice")'), false);
   } finally {
     page.close();
     await browser.dispose();

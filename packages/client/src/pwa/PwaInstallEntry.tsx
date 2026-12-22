@@ -40,8 +40,8 @@ export default function PwaInstallEntry() {
         const message = "当前操作完成后才能更新";
         setUpdateError(message);
         showToast(message, "info");
-      } else if (result === "timed-out") {
-        const message = "更新超时，请稍后重试";
+      } else if (result === "timed-out" || result === "offline") {
+        const message = result === "offline" ? "联网后再更新" : "更新超时，可继续登录";
         setUpdateError(message);
         showToast(message, "error");
       }

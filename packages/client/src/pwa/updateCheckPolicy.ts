@@ -1,6 +1,108 @@
+import { getDangerousOperationSnapshot } from "./dangerousOperationGate.ts";
+import type { PwaUpdateBrowserWindow, PwaUpdatePreparationResult } from "./updatePolicy.ts";
+
 export const PWA_UPDATE_MIN_GAP_MS = 60 * 1000;
 export const PWA_STANDALONE_UPDATE_INTERVAL_MS = 5 * 60 * 1000;
 export const PWA_BROWSER_UPDATE_INTERVAL_MS = 15 * 60 * 1000;
+
+const UPDATE_ACTIVATION_TIMEOUT_MS = 6_000;
+
+async function bounded<T>(promise: Promise<T>): Promise<T | "timed-out"> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<"timed-out">((resolve) => {
+    timer = setTimeout(() => resolve("timed-out"), UPDATE_ACTIVATION_TIMEOUT_MS);
+  });
+  try {
+    return await Promise.race([promise, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function waitForTransition(
+  target: EventTarget,
+  event: string,
+  ready: () => boolean,
+): Promise<"ready" | "timed-out"> {
+  return new Promise((resolve) => {
+    const finish = (result: "ready" | "timed-out") => {
+      clearTimeout(timeout);
+      target.removeEventListener(event, listener);
+      resolve(result);
+    };
+    const listener = () => {
+      if (ready()) finish("ready");
+    };
+    const timeout = setTimeout(() => finish("timed-out"), UPDATE_ACTIVATION_TIMEOUT_MS);
+    target.addEventListener(event, listener);
+  });
+}
+
+export async function prepareWorker(target: PwaUpdateBrowserWindow): Promise<PwaUpdatePreparationResult> {
+  const container = target.__CF_SW_CONTAINER__;
+  const registration = target.__CF_SW_REGISTRATION__
+    ?? (container?.controller ? await bounded(container.getRegistration()) : undefined);
+  if (registration === "timed-out") return "timed-out";
+  if (!registration) return "missing-updater";
+  if (!registration.waiting && !registration.installing) {
+    if (await bounded(registration.update()) === "timed-out") return "timed-out";
+  }
+
+  const installingWorker = registration.installing;
+  if (!registration.waiting && installingWorker?.state === "installing") {
+    const installResult = await waitForTransition(
+      installingWorker, "statechange", () => installingWorker.state !== "installing",
+    );
+    if (installResult === "timed-out") return "timed-out";
+  }
+  const waitingWorker = registration.waiting;
+  if (!waitingWorker) return "ready";
+  if (!container) return "missing-updater";
+  if (getDangerousOperationSnapshot().active) return "blocked-transferring";
+
+  // With clientsClaim disabled, a first-load tab won't get controllerchange.
+  const activated = container.controller === null
+    ? waitForTransition(waitingWorker, "statechange", () => waitingWorker.state === "activated")
+    : waitForTransition(container, "controllerchange", () => true);
+  waitingWorker.postMessage({ type: "SKIP_WAITING" });
+  return activated;
+}
+
+export type AppShellStatus = "current" | "changed" | "unknown";
+
+/** Only probe on an update signal or timeout, never on the login hot path. */
+export async function compareAppShell(
+  target: Partial<Pick<Window, "document" | "fetch" | "navigator">>,
+): Promise<AppShellStatus> {
+  const entry = target.document?.querySelector('script[type="module"][src]')?.getAttribute("src");
+  if (!entry || !/^\/assets\/index-[\w-]{8,}\.js$/.test(entry)
+    || !target.fetch || target.navigator?.onLine === false) return "unknown";
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 3_000);
+  try {
+    const response = await target.fetch(`/index.html?__cf_reload=${Date.now()}`, {
+      cache: "no-store",
+      mode: "same-origin",
+      redirect: "error",
+      referrerPolicy: "no-referrer",
+      signal: controller.signal,
+    });
+    if (response.status !== 200 || !/^text\/html(?:\s*;|$)/i.test(response.headers.get("content-type") ?? "")) {
+      return "unknown";
+    }
+    const live = (await response.text()).match(
+      /<script\b[^>]*\btype="module"[^>]*\bsrc="(\/assets\/index-[\w-]{8,}\.js)"/,
+    )?.[1];
+    if (!live) return "unknown";
+    return live === entry ? "current" : "changed";
+  } catch (error) {
+    console.warn("[PWA] Cannot verify app shell:", error);
+    return "unknown";
+  } finally {
+    clearTimeout(timeout);
+  }
+}
 
 type UpdateRegistration = Pick<ServiceWorkerRegistration, "update">;
 type UpdateWindow = Pick<

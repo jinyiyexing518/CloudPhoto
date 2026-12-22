@@ -400,7 +400,17 @@ async function fetchWithProxyFallback(
     return handleMissingSameOriginRoute(await fetch(primaryInput, init));
   }
 
-  if (!hedgeDelayMs || !canHedgeOnAlternateRoute(primaryInput, init)) {
+  const hedgePolicy = hedgeDelayMs && canHedgeOnAlternateRoute(primaryInput, init)
+    ? await waitForResult(
+      preloadApiHedgePolicy(),
+      init?.signal ?? undefined,
+    ).catch((error) => {
+      if (init?.signal?.aborted) throw error;
+      console.warn("[API] Using serial routes:", error);
+      return null;
+    })
+    : null;
+  if (!hedgeDelayMs || !hedgePolicy) {
     let primaryResponse: Response;
     try {
       const primaryRequest = parseApiRequest(primaryInput);
@@ -452,11 +462,7 @@ async function fetchWithProxyFallback(
       release: () => init?.signal?.removeEventListener("abort", abortFromCaller),
     };
   };
-  const { raceHedgedAttempts } = await waitForResult(
-    preloadApiHedgePolicy(),
-    init?.signal ?? undefined,
-  );
-  const outcome = await raceHedgedAttempts({
+  const outcome = await hedgePolicy.raceHedgedAttempts({
     startPrimary: () => startAttempt(primaryInput),
     startFallback: () => startAttempt(fallbackUrl),
     hedgeDelayMs,
