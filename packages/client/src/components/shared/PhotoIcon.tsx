@@ -11,6 +11,7 @@ const paths = {
   group: "M13 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0ZM2 20c0-7 14-7 14 0M17 5a3 3 0 0 1 0 6m1 4q4 1 4 5",
   filter: "M3 7h3m4 0h11M3 17h11m4 0h3M10 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0Zm8 10a2 2 0 1 1-4 0 2 2 0 1 1 4 0Z",
   edit: "M6 15V5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v10l-3 5Zm0-8h6m3 13h5",
+  check: "m5 12 4 4L19 6",
   close: "M6 6l12 12M6 18 18 6",
   expand: "M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5",
   collapse: "M9 4v5H4m16 0h-5V4m0 16v-5h5M4 15h5v5",

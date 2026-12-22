@@ -172,12 +172,11 @@ test(
         </article>
         <article class="photo-card photo-card--selected">
           <button class="photo-card-primary" type="button" aria-pressed="true">
-            <span class="photo-thumbnail"><span class="photo-favorite-badge">★</span><span class="photo-video-badge">▶</span></span>
+            <span class="photo-thumbnail"><span class="photo-favorite-badge">★</span><span class="photo-video-badge">▶</span><span class="photo-select-badge photo-select-badge--on" aria-hidden="true">✓</span></span>
             <span class="photo-info"><span class="photo-name">第二张时间线照片 Timeline item</span></span>
             <span class="photo-meta"><span class="photo-meta-by">👤 timeline-owner@example.com</span><span class="photo-meta-date">2026年8月9日</span></span>
           </button>
-          <div class="photo-card-controls" aria-hidden="true">
-            <span class="photo-selection-label"><span class="photo-select-badge photo-select-badge--on">✓</span>已选中</span>
+          <div class="photo-card-controls">
             <button disabled class="move-btn" type="button" aria-label="移动第二张时间线照片">→</button>
             <button disabled class="favorite-btn" type="button" aria-label="收藏第二张时间线照片">★</button>
             <button disabled class="delete-btn" type="button" aria-label="删除第二张时间线照片">🗑</button>
@@ -202,12 +201,11 @@ test(
         </article>
         <article class="photo-card photo-card--selected">
           <button class="photo-card-primary" type="button" aria-pressed="true">
-            <span class="photo-thumbnail"><span class="photo-favorite-badge">★</span><span class="photo-video-badge">▶</span></span>
+            <span class="photo-thumbnail"><span class="photo-favorite-badge">★</span><span class="photo-video-badge">▶</span><span class="photo-select-badge photo-select-badge--on" aria-hidden="true">✓</span></span>
             <span class="photo-info"><span class="photo-name">第二张文件夹照片 Folder item</span></span>
             <span class="photo-meta"><span class="photo-meta-by">👤 folder-owner@example.com</span><span class="photo-meta-taken">📷 2026年8月7日</span></span>
           </button>
-          <div class="photo-card-controls" aria-hidden="true">
-            <span class="photo-selection-label"><span class="photo-select-badge photo-select-badge--on">✓</span>已选中</span>
+          <div class="photo-card-controls">
             <button disabled class="move-btn" type="button" aria-label="移动第二张文件夹照片">→</button>
             <button disabled class="favorite-btn" type="button" aria-label="收藏第二张文件夹照片">★</button>
             <button disabled class="delete-btn" type="button" aria-label="删除第二张文件夹照片">🗑</button>
@@ -373,7 +371,7 @@ test(
                     metaChildren: [...meta.children].map(boxOf),
                     controls: boxOf(controls),
                     badges: [...card.querySelectorAll(".photo-format-badge, .photo-favorite-badge, .photo-video-badge")].map(boxOf),
-                    selection: [...controls.querySelectorAll(".photo-select-badge")].map(boxOf),
+                    selection: [...thumbnail.querySelectorAll(".photo-select-badge")].map(boxOf),
                     actions: [...controls.querySelectorAll("button")].map(boxOf),
                   };
                 }),
@@ -590,8 +588,9 @@ test(
             assertInside(galleryCard.bounds, galleryCard.controls, `${cardLabel} controls`);
             assert.equal(galleryCard.selection.length, cardIndex === 1 ? 1 : 0);
             for (const badge of galleryCard.selection) {
-              assertInside(galleryCard.controls, badge, `${cardLabel} selection indicator`);
-              assert.equal(overlapArea(badge, galleryCard.thumbnail), 0);
+              assertInside(galleryCard.thumbnail, badge, `${cardLabel} selection indicator`);
+              for (const other of galleryCard.badges) assert.equal(overlapArea(badge, other), 0);
+              assert.equal(overlapArea(badge, galleryCard.controls), 0);
             }
             assert.equal(overlapArea(galleryCard.thumbnail, galleryCard.info), 0);
             assert.equal(overlapArea(galleryCard.thumbnail, galleryCard.meta), 0);

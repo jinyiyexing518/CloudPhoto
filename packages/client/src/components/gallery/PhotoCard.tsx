@@ -896,6 +896,11 @@ function PhotoCard({
             {isAnimated && !isMotionPhoto && !isGif && (
               <span className="gif-animated-badge">动图</span>
             )}
+            {selectionMode && (
+              <span className={`photo-select-badge${selected ? " photo-select-badge--on" : ""}`} aria-hidden="true">
+                {selected && <PhotoIcon name="check" />}
+              </span>
+            )}
           </span>
           <span className="photo-info">
             <span className="photo-name" title={displayName}>
@@ -917,15 +922,7 @@ function PhotoCard({
           </span>
         )}
         {/* Keep the natural action-row height, including wrapped controls on narrow cards. */}
-        <div className="photo-card-controls" aria-hidden={actionsBlocked || undefined}>
-          {selectionMode && (
-            <span className="photo-selection-label">
-              <span className={`photo-select-badge${selected ? " photo-select-badge--on" : ""}`}>
-                {selected ? "✓" : ""}
-              </span>
-              {selected ? "已选中" : "选择"}
-            </span>
-          )}
+        <div className="photo-card-controls">
           {isGif && (
             <button
               type="button"

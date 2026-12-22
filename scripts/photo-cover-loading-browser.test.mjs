@@ -1170,18 +1170,24 @@ test("expanding a large folder mounts a bounded window while select all covers t
   `);
   const count = () => page.evaluate('document.querySelectorAll("#workspace-tabpanel-folder .photo-card").length');
   try {
-    await setViewport(page, 390, 740, true);
+    // Six previews fit without a scrollbar here. Expanding on selection would change the column count.
+    await setViewport(page, 1280, 1220, false);
     await navigate(page, fixture.origin);
     await waitFor(() => page.evaluate('!!document.querySelector(".folder-card-open")'));
     await page.evaluate('document.querySelector(".folder-card-open").click()');
     await waitFor(async () => (await count()) === 6);
-    await page.evaluate('document.querySelector(".folder-show-more-btn").click()');
-    await waitFor(async () => (await count()) > 6);
-    assert.equal(await count(), 24);
+    const cardSizes = () => page.evaluate(`Array.from(document.querySelectorAll(".folder-section-grid .photo-card"))
+      .slice(0, 6).map(c => [c.offsetWidth, c.offsetHeight])`);
+    const initialSizes = await cardSizes();
     await page.evaluate('document.querySelector(".gallery-batch-toolbar--folder .batch-select-btn").click()');
     await waitFor(() => page.evaluate('!!document.querySelector(".batch-count")'));
+    assert.deepEqual(await cardSizes(), initialSizes, "entering batch mode must not resize folder cards");
+    await setViewport(page, 390, 740, true);
     await page.evaluate(`Array.from(document.querySelectorAll(".batch-select-btn")).find(b => b.textContent === "全选").click()`);
     await waitFor(() => page.evaluate('document.querySelector(".batch-count")?.textContent.includes("224 张")'));
+    assert.equal(await count(), 6, "selecting all must not mount additional cards");
+    await page.evaluate('document.querySelector(".folder-show-more-btn").click()');
+    await waitFor(async () => (await count()) > 6);
     assert.equal(await count(), 24);
     await page.evaluate('document.querySelector(".folder-show-more-btn").scrollIntoView()');
     await waitFor(async () => (await count()) > 24);
@@ -1288,14 +1294,12 @@ test("viewing one photo only requests its own preview until download intent", as
   }
 });
 
-test("batch selection keeps cards and covers in place across galleries", async () => {
+test("batch selection keeps cards, covers and visible action icons in place across galleries", async () => {
   const executable = await findBrowser();
   assert.ok(executable, "Chromium is required to measure batch selection");
   await buildFixtureClient();
-  const fixture = await createFixtureServer({
-    fenceMode: "real",
-    firstPhotoMetadata: { contentType: "image/gif", isAnimated: true, favorite: true, subject: "旅行", createdBy: "tester" },
-  });
+  const firstPhotoMetadata = { contentType: "image/gif", isAnimated: true, favorite: true, subject: "旅行", createdBy: "tester" };
+  const fixture = await createFixtureServer({ fenceMode: "real", firstPhotoMetadata });
   const browser = await launchBrowser(executable);
   const page = await openPage(browser, `
     if (location.origin === ${JSON.stringify(fixture.origin)}) {
@@ -1310,9 +1314,20 @@ test("batch selection keeps cards and covers in place across galleries", async (
       const { left, top, width, height } = el.getBoundingClientRect();
       return [left, top + scrollY, width, height];
     };
-    return [...panel.querySelectorAll(".photo-card")].slice(0, 6).map(card =>
-      [card, card.querySelector(".photo-thumbnail"), card.querySelector(".photo-info")].map(bounds)
-    );
+    return [...panel.querySelectorAll(".photo-card")].slice(0, 6).map(card => {
+      const controls = card.querySelector(".photo-card-controls");
+      const actions = [...controls.querySelectorAll("button")].map(button => {
+        const icon = button.querySelector("svg");
+        return {
+          name: button.classList[0], button: bounds(button), icon: icon && bounds(icon),
+          visible: icon?.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) ?? false,
+        };
+      });
+      return {
+        layout: [card, card.querySelector(".photo-thumbnail"), card.querySelector(".photo-info"), controls].map(bounds),
+        actions,
+      };
+    });
   })()`);
   try {
     await setViewport(page, 390, 844, true);
@@ -1341,14 +1356,22 @@ test("batch selection keeps cards and covers in place across galleries", async (
           await page.screenshot(join(evidenceRoot, `batch-${tab}.png`));
         }
         const label = `${tab} ${width}px`;
+        for (const card of before) {
+          const actions = card.actions.filter(action => action.visible).map(action => action.name);
+          assert.ok(actions.includes("favorite-btn") && actions.includes("delete-btn"), label);
+          if (tab === "folder") assert.ok(actions.includes("move-btn"), label);
+        }
         assert.deepEqual(entered, before, `${label}: entering selection must preserve each card`);
         assert.deepEqual(selected, before, `${label}: selecting a photo must not move the grid`);
         assert.equal(await page.evaluate(`(() => {
           const card = document.querySelector('${active} .photo-card');
           const r = card.getBoundingClientRect();
+          const cover = card.querySelector(".photo-thumbnail").getBoundingClientRect();
+          const badge = card.querySelector(".photo-select-badge--on")?.getBoundingClientRect();
           return document.elementFromPoint(r.left + r.width / 2, r.bottom - 18)?.closest(".photo-card-primary")
             === card.querySelector(".photo-card-primary")
-            && !card.querySelector(".photo-card-controls button:enabled")
+            && !document.querySelector('${active} .photo-card-controls button:enabled')
+            && badge?.top >= cover.top && badge.right <= cover.right && badge.left > cover.left + cover.width / 2
             && document.documentElement.scrollWidth <= innerWidth;
         })()`), true, `${label}: the footer selects, never runs a single-photo action`);
         await click(toolbar);
@@ -1356,6 +1379,23 @@ test("batch selection keeps cards and covers in place across galleries", async (
         assert.deepEqual(await measure(), before, `${label}: leaving selection must preserve each card`);
       }
     }
+
+    const anniversary = new Date();
+    anniversary.setFullYear(anniversary.getFullYear() - 4);
+    firstPhotoMetadata.createdAt = anniversary.toISOString();
+    await setViewport(page, 390, 844, true);
+    await navigate(page, fixture.origin);
+    await waitFor(() => page.evaluate('!!document.querySelector("#workspace-tab-timeline")'));
+    await page.evaluate('document.getElementById("workspace-tab-timeline").click()');
+    await waitFor(() => page.evaluate('!!document.querySelector(".insight-strip .photo-card")'));
+    const memories = await measure();
+    await click(".gallery-batch-toolbar .batch-select-btn");
+    await waitFor(() => page.evaluate('!!document.querySelector(".date-group .photo-card-primary[aria-pressed]")'));
+    assert.deepEqual(await measure(), memories, "historical photos must not disappear and shift the timeline");
+    await click(".insight-strip .photo-card-primary");
+    await waitFor(() => page.evaluate('!!document.querySelector(".insight-strip .photo-card-primary[aria-pressed=true]")'));
+    assert.equal(await page.evaluate('document.querySelectorAll(".date-group .photo-card-primary[aria-pressed=true]").length'), 1);
+    assert.match(await page.evaluate('document.querySelector(".batch-count").textContent'), /已选 1 张/);
   } finally {
     page.close();
     await browser.dispose();

@@ -77,29 +77,32 @@ test("shared photo cards expose one native open or select target without nested 
   assert.match(card, /className="photo-card-status" role="status"/);
 });
 
-test("selection and disabled PhotoCards cannot expose or mutate GIF playback", () => {
+test("selection keeps single-photo actions visible but disabled and stops GIF playback", () => {
   assert.match(
     card,
     /const actionsBlocked = selectionMode \|\| interactionDisabled;[\s\S]*const toggleGifPause[\s\S]*e\.stopPropagation\(\);[\s\S]*if \(actionsBlocked\) return;/,
   );
   const controls = card.slice(card.indexOf('className="photo-card-controls"'), card.indexOf("{showConfirm &&"));
-  assert.match(controls, /aria-hidden=\{actionsBlocked \|\| undefined\}/);
+  assert.doesNotMatch(controls, /aria-hidden=\{actionsBlocked/);
   const buttons = controls.match(/<button\b[\s\S]*?<\/button>/g);
   assert.ok(buttons?.length);
   for (const button of buttons) assert.match(button, /disabled=\{actionsBlocked\}/);
-  assert.match(cssBlock('.photo-card-controls[aria-hidden="true"] button'), /visibility:\s*hidden/);
+  assert.match(cssBlock(".photo-card-controls button:disabled"), /pointer-events:\s*none/);
   assert.match(card, /const gifUsesOriginal = isGif && !gifPaused && !actionsBlocked;/);
   assert.match(card, /src=\{gifUsesOriginal\s*\? retryGifDisplaySrc\s*: coverAttemptSourceReady\s*\? \(coverAttemptSource \?\? \(isGif\s*\?\s*\(actionsBlocked \? retryStaticAnimatedSrc : retryGifDisplaySrc\)\s*:\s*retryStaticAnimatedSrc\)\)\s*: BLANK_GIF\}/);
 });
 
-test("timeline, moments, and folder surfaces share the accessible PhotoCard", () => {
-  assert.ok((gallery.match(/<PhotoCard/g) ?? []).length >= 4);
+test("timeline, highlights, moments, and folder surfaces share the accessible PhotoCard", () => {
+  assert.match(gallery, /const renderPhotoCard = [\s\S]*?<PhotoCard[\s\S]*?interactionDisabled=\{batchMutationBusy\}/);
+  assert.match(gallery, /memoryHighlights\.map\(\(photo\) => renderPhotoCard\(photo\)\)/);
+  assert.match(gallery, /importantMoments\.map\(\(photo\) => renderPhotoCard\(photo\)\)/);
+  assert.match(gallery, /renderPhotoCard\(photo, eagerPhotoNames\.has\(photo\.name\)\)/);
   const momentsStart = gallery.indexOf("{momentCards.map(");
   const momentsEnd = gallery.indexOf("            })}", momentsStart);
   assert.ok(momentsStart >= 0 && momentsEnd > momentsStart, "moments branch must remain discoverable");
   const momentsMarkup = gallery.slice(momentsStart, momentsEnd);
   assert.match(momentsMarkup, /className="moments-card"/);
-  assert.match(momentsMarkup, /<PhotoCard[\s\S]*selected=\{selectMode[\s\S]*onSelect=\{selectMode[\s\S]*interactionDisabled=\{batchMutationBusy\}/);
+  assert.match(momentsMarkup, /renderPhotoCard\(photo, index < GALLERY_EAGER_MEDIA_COUNT\)/);
   assert.doesNotMatch(momentsMarkup, /className="moments-card"[\s\S]{0,160}onClick=/);
   assert.ok((folder.match(/<PhotoCard/g) ?? []).length >= 1);
   assert.match(gallery, /selected=\{selectMode \? selected\.has\(photo\.name\) : undefined\}/);

@@ -1327,6 +1327,24 @@ function PhotoGallery({
       }
     : null;
 
+  const renderPhotoCard = (photo: Photo, priority = false) => (
+    <PhotoCard
+      key={photo.name}
+      photo={photo}
+      priority={priority}
+      onClick={() => !selectMode && openModal(photo)}
+      onDelete={() => onDelete(photo.name)}
+      onToggleFavorite={(next) => { void onToggleFavorite(photo.name, next); }}
+      onThumbnailUpdate={onThumbnailUpdate}
+      selected={selectMode ? selected.has(photo.name) : undefined}
+      onSelect={selectMode ? (e) => {
+        e.stopPropagation();
+        if (!batchMutationBusy) togglePhoto(photo.name);
+      } : undefined}
+      interactionDisabled={batchMutationBusy}
+    />
+  );
+
   return (
     <>
       {/* Batch selection toolbar */}
@@ -1362,38 +1380,20 @@ function PhotoGallery({
         )}
       />
 
-      {!selectMode && showMemoryHighlights && memoryHighlights.length > 0 && (
+      {showMemoryHighlights && memoryHighlights.length > 0 && (
         <section className="insight-section">
           <h2 className="insight-title">📅 历史回忆</h2>
           <div className="insight-strip">
-            {memoryHighlights.map((photo) => (
-              <PhotoCard
-                key={`memory-${photo.name}`}
-                photo={photo}
-                onClick={() => openModal(photo)}
-                onDelete={() => onDelete(photo.name)}
-                onToggleFavorite={(next) => { void onToggleFavorite(photo.name, next); }}
-                onThumbnailUpdate={onThumbnailUpdate}
-              />
-            ))}
+            {memoryHighlights.map((photo) => renderPhotoCard(photo))}
           </div>
         </section>
       )}
 
-      {!selectMode && showImportantMoments && importantMoments.length > 0 && (
+      {showImportantMoments && importantMoments.length > 0 && (
         <section className="insight-section">
           <h2 className="insight-title">⭐ 重要片段</h2>
           <div className="insight-strip">
-            {importantMoments.map((photo) => (
-              <PhotoCard
-                key={`important-${photo.name}`}
-                photo={photo}
-                onClick={() => openModal(photo)}
-                onDelete={() => onDelete(photo.name)}
-                onToggleFavorite={(next) => { void onToggleFavorite(photo.name, next); }}
-                onThumbnailUpdate={onThumbnailUpdate}
-              />
-            ))}
+            {importantMoments.map((photo) => renderPhotoCard(photo))}
           </div>
         </section>
       )}
@@ -1494,20 +1494,7 @@ function PhotoGallery({
               return (
                 <div key={photo.name} className="moments-card">
                   <div className="moments-rank">{rankBadge} #{rank}</div>
-                  <PhotoCard
-                    photo={photo}
-                    priority={index < GALLERY_EAGER_MEDIA_COUNT}
-                    onClick={() => !selectMode && openModal(photo)}
-                    onDelete={() => onDelete(photo.name)}
-                    onToggleFavorite={(next) => { void onToggleFavorite(photo.name, next); }}
-                    onThumbnailUpdate={onThumbnailUpdate}
-                    selected={selectMode ? selected.has(photo.name) : undefined}
-                    onSelect={selectMode ? (e) => {
-                      e.stopPropagation();
-                      if (!batchMutationBusy) togglePhoto(photo.name);
-                    } : undefined}
-                    interactionDisabled={batchMutationBusy}
-                  />
+                  {renderPhotoCard(photo, index < GALLERY_EAGER_MEDIA_COUNT)}
                   <div className="moments-card-body">
                     <div className="moments-title-row">
                       <div className="moments-title" title={display}>{display}</div>
@@ -1565,20 +1552,7 @@ function PhotoGallery({
                   ref={photo.name === focusPhotoName ? focusCardRef : null}
                   className={photo.name === focusPhotoName ? "gallery-focus-card" : undefined}
                 >
-                  <PhotoCard
-                    photo={photo}
-                    priority={eagerPhotoNames.has(photo.name)}
-                    onClick={() => !selectMode && openModal(photo)}
-                    onDelete={() => onDelete(photo.name)}
-                    onToggleFavorite={(next) => { void onToggleFavorite(photo.name, next); }}
-                    onThumbnailUpdate={onThumbnailUpdate}
-                    selected={selectMode ? selected.has(photo.name) : undefined}
-                    onSelect={selectMode ? (e) => {
-                      e.stopPropagation();
-                      if (!batchMutationBusy) togglePhoto(photo.name);
-                    } : undefined}
-                    interactionDisabled={batchMutationBusy}
-                  />
+                  {renderPhotoCard(photo, eagerPhotoNames.has(photo.name))}
                 </div>
               ))}
             </div>

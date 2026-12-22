@@ -89,7 +89,8 @@ test("batch operations expose semantic busy and disabled state for conflicting c
   const momentsEnd = gallery.indexOf("            })}", momentsStart);
   assert.ok(momentsStart >= 0 && momentsEnd > momentsStart);
   const momentsMarkup = gallery.slice(momentsStart, momentsEnd);
-  assert.match(momentsMarkup, /<PhotoCard[\s\S]*selected=\{selectMode[\s\S]*onSelect=\{selectMode[\s\S]*interactionDisabled=\{batchMutationBusy\}/);
+  assert.match(momentsMarkup, /renderPhotoCard\(photo,/);
+  assert.match(gallery, /const renderPhotoCard = [\s\S]*?<PhotoCard[\s\S]*selected=\{selectMode[\s\S]*onSelect=\{selectMode[\s\S]*interactionDisabled=\{batchMutationBusy\}/);
   assert.doesNotMatch(momentsMarkup, /className="moments-card"[\s\S]{0,160}(?:role="button"|tabIndex=|onClick=)/);
   assert.match(gallery, /className="date-group-select-all"[\s\S]*disabled=\{batchMutationBusy\}/);
   assert.match(gallery, /if \(!selectMode \|\| selectedIdx !== null \|\| batchMutationBusy\) return;/);
@@ -102,5 +103,5 @@ test("batch operations expose semantic busy and disabled state for conflicting c
   assert.match(card, /aria-disabled=\{interactionDisabled \|\| undefined\}/);
   assert.match(card, /if \(interactionDisabled\) return;/);
   assert.match(card, /const actionsBlocked = selectionMode \|\| interactionDisabled;/);
-  assert.match(card, /className="photo-card-controls" aria-hidden=\{actionsBlocked \|\| undefined\}/);
+  assert.match(card, /className="photo-card-controls"[\s\S]*className="delete-btn"\s*disabled=\{actionsBlocked\}/);
 });

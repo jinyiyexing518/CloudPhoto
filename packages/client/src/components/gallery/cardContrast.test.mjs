@@ -68,6 +68,7 @@ test("card action icons meet 3:1 in normal, hover, and selected states without o
   const white = "#ffffff";
   assert.match(cssBlock(".favorite-btn"), /opacity\s*:\s*1\b/);
   assert.match(cssBlock(".delete-btn"), /opacity\s*:\s*1\b/);
+  assert.match(cssBlock(".photo-card-controls button:disabled"), /opacity\s*:\s*1\b/);
   assert.match(cssBlock(".folder-card-rename-btn,\n.folder-card-delete-btn"), /opacity\s*:\s*1\b/);
 
   for (const [label, selector, backgroundSelector] of [
@@ -89,7 +90,8 @@ test("card action icons meet 3:1 in normal, hover, and selected states without o
     assertContrast(label, hexDeclaration(selector, "color"), background, 3);
   }
 
-  for (const selector of [".move-btn", ".favorite-btn", ".favorite-btn--on", ".delete-btn"]) {
+  for (const selector of [".move-btn", ".favorite-btn", ".favorite-btn--on", ".delete-btn",
+    ".photo-card-controls :is(.move-btn, .favorite-btn, .delete-btn):disabled"]) {
     assertContrast(
       `${selector} on selected card`,
       hexDeclaration(selector, "color"),

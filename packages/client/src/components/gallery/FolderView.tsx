@@ -934,8 +934,7 @@ function FolderContent({
   const touchStartX = useRef<number | null>(null);
   const [isDragOver, setIsDragOver] = useState(false);
   const [uploadSubject, setUploadSubject] = useState("");
-  const [expanded, setExpanded] = useState(false);
-  const [renderLimit, setRenderLimit] = useState(DEFAULT_PAGE_SIZE);
+  const [renderLimit, setRenderLimit] = useState(GALLERY_EAGER_MEDIA_COUNT);
   const moreRef = useRef<HTMLButtonElement>(null);
 
   // Modal state
@@ -1045,16 +1044,15 @@ function FolderContent({
   // Batch selection
   const [selectMode, setSelectMode] = useState(false);
   // Only the DOM is windowed; selection, mutations and navigation use directPhotos.
-  const browsing = expanded || selectMode;
-  const displayedPhotos = directPhotos.slice(0, browsing ? renderLimit : GALLERY_EAGER_MEDIA_COUNT);
+  const expanded = renderLimit > GALLERY_EAGER_MEDIA_COUNT;
+  const displayedPhotos = directPhotos.slice(0, renderLimit);
   const hiddenCount = directPhotos.length - displayedPhotos.length;
   const loadMore = useCallback(() => {
-    if (browsing) setRenderLimit(renderLimit + DEFAULT_PAGE_SIZE);
-    else setExpanded(true);
-  }, [browsing, renderLimit]);
+    setRenderLimit(expanded ? renderLimit + DEFAULT_PAGE_SIZE : DEFAULT_PAGE_SIZE);
+  }, [expanded, renderLimit]);
   useEffect(() => {
     const button = moreRef.current;
-    if (!button || !browsing || !hiddenCount || batchMutationBusy || typeof IntersectionObserver === "undefined") return;
+    if (!button || !expanded || !hiddenCount || batchMutationBusy || typeof IntersectionObserver === "undefined") return;
     let active = true;
     const observer = new IntersectionObserver(entries => {
       if (active && entries.some(entry => entry.isIntersecting)) loadMore();
@@ -1064,7 +1062,7 @@ function FolderContent({
       active = false;
       observer.disconnect();
     };
-  }, [browsing, hiddenCount, loadMore, batchMutationBusy]);
+  }, [expanded, hiddenCount, loadMore, batchMutationBusy]);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [batchMoveTo, setBatchMoveTo] = useState(MOVE_UNSELECTED);
   const exitSelectMode = () => { setSelectMode(false); setSelected(new Set()); setBatchMoveTo(MOVE_UNSELECTED); };
@@ -1809,7 +1807,7 @@ function FolderContent({
           disabled={batchMutationBusy}
           onClick={loadMore}
         >
-          {browsing ? `加载更多（已显示 ${displayedPhotos.length} / ${directPhotos.length} 张）` : `查看剩余 ${hiddenCount} 张照片`}
+          {expanded ? `加载更多（已显示 ${displayedPhotos.length} / ${directPhotos.length} 张）` : `查看剩余 ${hiddenCount} 张照片`}
         </button>
       )}
 

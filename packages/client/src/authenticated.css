@@ -4557,7 +4557,6 @@
 }
 
 .photo-card-controls {
-  position: relative;
   display: flex;
   flex-wrap: wrap;
   justify-content: flex-end;
@@ -4580,8 +4579,15 @@
   outline-offset: -3px;
 }
 
-.photo-card-controls[aria-hidden="true"] button {
-  visibility: hidden;
+.photo-card-controls button:disabled {
+  opacity: 1;
+  pointer-events: none;
+  cursor: default;
+}
+
+.photo-card-controls :is(.move-btn, .favorite-btn, .delete-btn):disabled {
+  color: #64748b;
+  background: transparent;
 }
 
 /* The native selection button owns the footer hit area too. */
@@ -7129,32 +7135,23 @@
   border-radius: 0;
 }
 
-.photo-selection-label {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 7px;
-  font-size: 0.82rem;
-  font-weight: 600;
-  color: #52647a;
-}
-.photo-card--selected .photo-selection-label {
+.photo-card--selected .photo-card-controls {
   background: #eef6ff;
-  color: #005a9e;
 }
 .photo-select-badge {
-  width: 19px;
-  height: 19px;
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 1;
+  width: 24px;
+  height: 24px;
   border-radius: 50%;
   background: #fff;
   border: 2px solid #5f6368;
+  box-shadow: 0 0 0 2px #fff, 0 1px 5px rgba(15, 23, 42, 0.35);
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 0.75rem;
-  font-weight: 700;
   transition: background 0.15s, border-color 0.15s;
   pointer-events: none;
 }
