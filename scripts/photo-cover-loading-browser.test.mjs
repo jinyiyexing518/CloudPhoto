@@ -290,6 +290,7 @@ async function createFixtureServer({
   coverRepairMode = "success",
   coverRepairDelayMs = 0,
   photoContentType = "image/jpeg",
+  photoCount = PHOTO_COUNT,
 } = {}) {
   let mediaMode = initialMediaMode;
   let photoListDelayMs = initialPhotoListDelayMs;
@@ -524,7 +525,7 @@ async function createFixtureServer({
       response.writeHead(user ? 200 : 401, { "content-type": "application/json" });
       response.end(JSON.stringify(
         user
-          ? photosFor(user.id, includeDerivatives, photoContentType)
+          ? photosFor(user.id, includeDerivatives, photoContentType).slice(0, photoCount)
           : { error: "Unauthorized" },
       ));
       return;
@@ -772,6 +773,152 @@ async function coverState(page) {
     };
   })()`);
 }
+
+test("responsive galleries fill their container without clipping cards", async () => {
+  const executable = await findBrowser();
+  assert.ok(executable, "Chromium is required to verify responsive galleries");
+  await buildFixtureClient();
+  await mkdir(evidenceRoot, { recursive: true });
+  const fixture = await createFixtureServer({ fenceMode: "disabled" });
+  const browser = await launchBrowser(executable);
+  const page = await openPage(browser, bootstrapSource(jwt("layout-owner")));
+  const observations = [];
+  try {
+    await navigate(page, fixture.origin);
+    await waitForCards(page);
+    for (const tab of ["timeline", "folder"]) {
+      await page.evaluate(`document.getElementById("workspace-tab-${tab}").click()`);
+      if (tab === "folder") {
+        await waitFor(() => page.evaluate(
+          '!!document.querySelector("#workspace-tabpanel-folder .folder-card-open, #workspace-tabpanel-folder .photo-card")',
+        ));
+        await page.evaluate(
+          'document.querySelector("#workspace-tabpanel-folder .folder-card-open")?.click()',
+        );
+      }
+      await waitFor(() => page.evaluate(
+        `document.querySelector("#workspace-tabpanel-${tab} .photo-grid .photo-card") !== null`,
+      ));
+      for (const width of [280, 320, 390, 600, 768, 900, 1024, 1280, 1440]) {
+        await setViewport(page, width, 1000, width <= 600);
+        const geometry = await page.evaluate(`(() => {
+          const grid = document.querySelector("#workspace-tabpanel-${tab} .photo-grid");
+          grid.scrollIntoView();
+          const style = getComputedStyle(grid);
+          const bounds = grid.getBoundingClientRect();
+          const cards = [...grid.querySelectorAll(".photo-card")];
+          const rect = (element) => {
+            const r = element.getBoundingClientRect();
+            return { left: r.left, right: r.right, width: r.width, height: r.height };
+          };
+          return {
+            columns: style.gridTemplateColumns.split(" ").map(Number.parseFloat),
+            contentWidth: bounds.width - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight),
+            gap: parseFloat(style.columnGap),
+            grid: rect(grid),
+            cards: cards.map(rect),
+            covers: cards.map(card => rect(card.querySelector(".photo-thumbnail"))),
+            overflow: cards.some(card => card.scrollWidth > card.clientWidth + 1),
+            rootOverflow: document.documentElement.scrollWidth > innerWidth + 1,
+          };
+        })()`);
+        observations.push({ tab, width, ...geometry });
+        const occupied = geometry.columns.reduce((sum, column) => sum + column, 0)
+          + (geometry.columns.length - 1) * geometry.gap;
+        assert.ok(Math.abs(occupied - geometry.contentWidth) <= 2,
+          `${tab} at ${width}px must use the full grid width, not fixed-width tracks`);
+        assert.equal(geometry.overflow, false, `${tab} at ${width}px must contain card metadata`);
+        assert.equal(geometry.rootOverflow, false, `${tab} at ${width}px must not widen the page`);
+        if (width >= 320 && width <= 600) assert.equal(geometry.columns.length, 2);
+        if (width < 320) assert.equal(geometry.columns.length, 1);
+        for (const [index, cover] of geometry.covers.entries()) {
+          assert.ok(Math.abs(cover.width - cover.height) <= 1,
+            `${tab} at ${width}px must keep a square cover before and after load`);
+          assert.ok(Math.abs(cover.width - geometry.cards[index].width) <= 1,
+            `${tab} at ${width}px must fill each card with its cover`);
+        }
+        if ([390, 768, 1440].includes(width)) {
+          await page.screenshot(join(evidenceRoot, `gallery-${tab}-${width}.png`));
+        }
+        await page.evaluate(
+          `document.querySelector("#workspace-tabpanel-${tab} .photo-card-primary").click()`,
+        );
+        await waitFor(() => page.evaluate('!!document.querySelector(".modal-rename-btn svg")'));
+        assert.equal(await page.evaluate(`(() => {
+          const icons = [...document.querySelectorAll(".modal-rename-btn svg, .modal-edit-btn svg")];
+          return icons.length >= 3 && icons.every(icon =>
+            icon.getAttribute("aria-hidden") === "true" && icon.getAttribute("stroke") === "currentColor");
+        })()`), true, `${tab} edit actions must use the shared decorative SVG`);
+        await page.evaluate('document.querySelector(".modal-rename-btn").click()');
+        await waitFor(() => page.evaluate('!!document.querySelector(".modal-subject-input")'));
+        await page.evaluate('document.querySelector("[aria-label=\\"取消重命名\\"]").click()');
+        await page.evaluate('document.querySelector(".modal-close").click()');
+      }
+      await page.evaluate('document.getElementById("workspace-tab-timeline").click()');
+      await setViewport(page, 768, 900, false);
+      const densityColumns = [];
+      for (const label of ["小缩略图", "中缩略图", "大缩略图"]) {
+        await page.evaluate('document.querySelector(".workspace-fab-pill").click()');
+        await waitFor(() => page.evaluate('!!document.querySelector(".workspace-sidebar--open")'));
+        await page.evaluate(`document.querySelector('[aria-label="${label}"]').click()`);
+        await page.evaluate('document.querySelector(".workspace-sidebar-close").click()');
+        densityColumns.push(await page.evaluate(
+          'getComputedStyle(document.querySelector("#workspace-tabpanel-timeline .photo-grid")).gridTemplateColumns.split(" ").length',
+        ));
+      }
+      assert.ok(densityColumns[0] > densityColumns[1] && densityColumns[1] > densityColumns[2],
+        `tablet size controls must change density, got ${densityColumns}`);
+      await page.evaluate('document.getElementById("workspace-tab-folder").click()');
+    }
+    await setViewport(page, 1024, 900, false);
+    await page.evaluate(`(() => {
+      let activated = 0;
+      const activate = (rules) => {
+        for (const rule of rules) {
+          if (rule instanceof CSSMediaRule && rule.conditionText.includes("display-mode: standalone")) {
+            rule.media.mediaText = "all";
+            activated += 1;
+          } else if (rule.cssRules) activate(rule.cssRules);
+        }
+      };
+      for (const sheet of document.styleSheets) activate(sheet.cssRules);
+      if (!activated) throw new Error("No standalone stylesheet rules found");
+    })()`);
+    const standaloneColumns = await page.evaluate(
+      'getComputedStyle(document.querySelector("#workspace-tabpanel-folder .photo-grid")).gridTemplateColumns.split(" ").length',
+    );
+    assert.ok(standaloneColumns >= 3, "tablet PWA must not force a two-column phone layout");
+    console.log(JSON.stringify({ responsiveGallery: observations, standaloneColumns }));
+  } finally {
+    page.close();
+    await browser.dispose();
+    await fixture.close();
+  }
+});
+
+test("empty personal workspace exposes its first upload in the folder panel", async () => {
+  const executable = await findBrowser();
+  assert.ok(executable, "Chromium is required to verify first upload");
+  await buildFixtureClient();
+  const fixture = await createFixtureServer({ photoCount: 0, fenceMode: "disabled" });
+  const browser = await launchBrowser(executable);
+  const page = await openPage(browser, bootstrapSource(jwt("new-layout-owner")));
+  try {
+    await navigate(page, fixture.origin);
+    await waitFor(() => page.evaluate('!!document.querySelector(".empty-gallery-btn")'));
+    await page.evaluate('document.querySelector(".empty-gallery-btn").click()');
+    await waitFor(() => page.evaluate(
+      '!!document.querySelector("#workspace-tabpanel-folder input[type=file]")',
+    ), 8_000);
+    assert.equal(await page.evaluate(
+      'document.querySelector("#workspace-tabpanel-folder").hidden',
+    ), false);
+  } finally {
+    page.close();
+    await browser.dispose();
+    await fixture.close();
+  }
+});
 
 test("pending worker readiness cannot block authorized cover network delivery", async (t) => {
   const executable = await findBrowser();

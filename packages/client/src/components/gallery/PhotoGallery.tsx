@@ -24,6 +24,7 @@ import {
   isRecentShareLinksContextCurrent,
 } from "../../services/share/shareLinksStore";
 import { reportLazyBoundaryFailure } from "../../pwa/deploymentRecovery";
+import EditIcon from "../shared/EditIcon";
 import { copyText } from "../../services/share/clipboard";
 import {
   fallbackMediaSource,
@@ -1864,7 +1865,7 @@ function PhotoGallery({
                     >
                       {selectedPhoto.originalName || (() => { const b = selectedPhoto.name.split("/").pop() ?? selectedPhoto.name; return b.replace(/^\d+-/, ""); })()}
                     </span>
-                    <button className="modal-rename-btn" title="重命名" onClick={() => setEditingName(true)}>✏ 重命名</button>
+                    <button className="modal-rename-btn" title="重命名" onClick={() => setEditingName(true)}><EditIcon /> 重命名</button>
                   </span>
                 )}
                 <span className="modal-size">{formatSize(selectedPhoto.size)}{imageDimensions ? ` · ${imageDimensions.w}×${imageDimensions.h}` : ""}</span>
@@ -2026,7 +2027,7 @@ function PhotoGallery({
                   ) : (
                     <>
                       <span>{selectedPhoto.subject || <em className="modal-empty">None</em>}</span>
-                      <button type="button" className="modal-edit-btn" onClick={() => setEditingSubject(true)} aria-label="编辑备注">✏</button>
+                      <button type="button" className="modal-edit-btn" onClick={() => setEditingSubject(true)} aria-label="编辑备注"><EditIcon /></button>
                     </>
                   )}
                 </span>
@@ -2067,7 +2068,7 @@ function PhotoGallery({
                     <span className="modal-detail-label">拍摄时间</span>
                     <span className="modal-detail-value modal-subject-cell">
                       <span>{selectedPhoto.takenAt ? formatDate(selectedPhoto.takenAt) : <em className="modal-empty">未记录</em>}</span>
-                      <button type="button" className="modal-edit-btn" onClick={() => setEditingTakenAt(true)} aria-label="修改拍摄时间">✏</button>
+                      <button type="button" className="modal-edit-btn" onClick={() => setEditingTakenAt(true)} aria-label="修改拍摄时间"><EditIcon /></button>
                     </span>
                     {editingTakenAt && (
                       <PhotoTimeEditDialog
@@ -2126,7 +2127,7 @@ function PhotoGallery({
                               aria-label={editingGps ? "关闭位置搜索" : "修改位置"}
                               title={editingGps ? "关闭位置搜索" : "修改位置"}
                               onClick={() => setEditingGps((v) => !v)}
-                            >{editingGps ? "✕" : "✏"}</button>
+                            >{editingGps ? "✕" : <EditIcon />}</button>
                           </span>
                           {editingGps && (
                             <LocationSearchPanel

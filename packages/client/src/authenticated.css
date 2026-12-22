@@ -2941,11 +2941,8 @@ body {
 
 /* Keep mixed cards (folder/photo/upload) visually aligned in folder view grids */
 .folder-section-grid.photo-grid {
-  --folder-tile-width: 190px;
-  --folder-tile-height: 252px;
-  grid-template-columns: repeat(auto-fill, minmax(var(--folder-tile-width), var(--folder-tile-width)));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--photo-grid-min)), 1fr));
   grid-auto-rows: 1fr;
-  justify-content: flex-start;
   align-items: stretch;
 }
 
@@ -2953,11 +2950,15 @@ body {
 .folder-section-grid .folder-card,
 .folder-section-grid .folder-upload-group {
   height: 100%;
-  min-height: var(--folder-tile-height);
+  min-width: 0;
+  min-height: 0;
 }
 
-.folder-section-grid .photo-card,
 .folder-section-grid .folder-card {
+  aspect-ratio: 1;
+}
+
+.folder-section-grid .photo-card {
   aspect-ratio: auto;
 }
 
@@ -2966,8 +2967,8 @@ body {
 }
 
 .folder-section-grid .photo-thumbnail {
-  aspect-ratio: auto;
-  height: var(--folder-tile-width);
+  aspect-ratio: 1;
+  height: auto;
 }
 
 .folder-section-grid .folder-upload-group {
@@ -3875,6 +3876,8 @@ body {
   justify-content: space-between;
   align-items: center;
   gap: 4px;
+  flex-wrap: wrap;
+  min-width: 0;
 }
 
 .photo-meta-by {
@@ -4392,17 +4395,20 @@ body {
 
 /* Photo grid */
 .photo-grid {
+  --photo-grid-min: 190px;
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
-  gap: 16px;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--photo-grid-min)), 1fr));
+  gap: clamp(10px, 1.2vw, 16px);
+  min-width: 0;
+  align-items: start;
 }
 .photo-grid--sm {
-  grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
+  --photo-grid-min: 130px;
   gap: 8px;
 }
 .photo-grid--lg {
-  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
-  gap: 20px;
+  --photo-grid-min: 260px;
+  gap: clamp(10px, 1.5vw, 20px);
 }
 
 /* Grid size toggle buttons */
@@ -4445,6 +4451,7 @@ body {
   transition: transform 0.2s, box-shadow 0.2s;
   display: flex;
   flex-direction: column;
+  min-width: 0;
 }
 
 .photo-card-primary {
@@ -4499,6 +4506,7 @@ body {
 
 .photo-thumbnail {
   display: block;
+  width: 100%;
   position: relative;
   aspect-ratio: 1 / 1;
   overflow: hidden;
@@ -4520,6 +4528,15 @@ body {
 .photo-thumbnail:hover img,
 .photo-thumbnail:hover video {
   transform: scale(1.06);
+}
+
+@media (hover: none), (prefers-reduced-motion: reduce) {
+  .photo-card:hover,
+  .folder-card:hover,
+  .photo-thumbnail:hover img,
+  .photo-thumbnail:hover video {
+    transform: none;
+  }
 }
 
 .video-thumb-placeholder,
@@ -4911,6 +4928,10 @@ body {
 }
 
 .modal-rename-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
   flex-shrink: 0;
   background: #f0f7ff;
   border: 1px solid #bfdbfe;
@@ -6236,6 +6257,9 @@ body {
 }
 
 .modal-edit-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   background: none;
   border: none;
   cursor: pointer;
@@ -7271,8 +7295,6 @@ body {
   /* ── Folder ── */
   .folder-section-grid { padding: 10px; }
   .folder-section-grid.photo-grid {
-    --folder-tile-width: 100%;
-    --folder-tile-height: auto;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     justify-content: stretch;
   }
@@ -7627,24 +7649,16 @@ body {
   }
 }
 
-/* Tablet (681px – 900px): slightly wider grid */
+/* Tablet spacing; grid density continues to follow the selected size. */
 @media (min-width: 681px) and (max-width: 900px) {
-  .photo-grid {
-    grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
-  }
   .app-main { padding: 16px; }
 }
 
 @media (display-mode: standalone) and (max-width: 1280px),
        (display-mode: minimal-ui) and (max-width: 1280px),
        (display-mode: fullscreen) and (max-width: 1280px) {
-  .photo-grid,
   .insight-strip,
   .moments-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .folder-section-grid.photo-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }

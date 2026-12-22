@@ -23,6 +23,7 @@ import {
   isRecentShareLinksContextCurrent,
 } from "../../services/share/shareLinksStore";
 import { reportLazyBoundaryFailure } from "../../pwa/deploymentRecovery";
+import EditIcon from "../shared/EditIcon";
 import { copyText } from "../../services/share/clipboard";
 import {
   fallbackMediaSource,
@@ -255,7 +256,7 @@ function FolderCard({
             setEditing(true);
           }}
         >
-          <span aria-hidden="true">✎</span>
+          <EditIcon />
         </button>
       )}
       {onDelete && !editing && (
@@ -347,7 +348,7 @@ export default function FolderView({
   // FolderView is always rendered with key={contextKey}, so contextKey is constant per instance.
   const [currentPath, setCurrentPath] = useState<string | null>(() => {
     const stored = localStorage.getItem(`cf_path_${contextKey}`);
-    return stored !== null ? stored : null;
+    return stored !== null ? stored : photos.length === 0 ? "" : null;
   });
   const [extraFolders, setExtraFolders] = useState<string[]>(() => {
     const stored = localStorage.getItem(`cf_xf_${contextKey}`);
@@ -411,7 +412,7 @@ export default function FolderView({
     const storedXF = localStorage.getItem(`cf_xf_${contextKey}`);
     try { setExtraFolders(storedXF ? (JSON.parse(storedXF) as string[]) : []); } catch { setExtraFolders([]); }
     const storedPath = localStorage.getItem(`cf_path_${contextKey}`);
-    setCurrentPath(storedPath !== null ? storedPath : null);
+    setCurrentPath(storedPath !== null ? storedPath : photos.length === 0 ? "" : null);
     hydratedContextRef.current = contextKey;
   }, [contextKey]);
 
@@ -807,6 +808,13 @@ export default function FolderView({
           {!hasUncategorized && displaySubFolders.length === 0 && (
             <div className="empty-gallery" style={{ gridColumn: "1 / -1" }}>
               还没有文件夹，点击「+ 新建文件夹」开始吧
+              <button
+                type="button"
+                className="empty-gallery-btn"
+                onClick={() => setCurrentPath("")}
+              >
+                上传第一张照片
+              </button>
             </div>
           )}
         </div>
@@ -2027,7 +2035,7 @@ function FolderContent({
                     <span className="modal-filename-text" title={displayName(selectedPhoto)}>
                       {displayName(selectedPhoto)}
                     </span>
-                    <button className="modal-rename-btn" title="重命名" onClick={() => setEditingName(true)}>✏ 重命名</button>
+                    <button className="modal-rename-btn" title="重命名" onClick={() => setEditingName(true)}><EditIcon /> 重命名</button>
                   </span>
                 )}
                 <span className="modal-size">{formatSize(selectedPhoto.size)}</span>
@@ -2162,7 +2170,7 @@ function FolderContent({
                   ) : (
                     <>
                       <span>{selectedPhoto.subject || <em className="modal-empty">无</em>}</span>
-                      <button type="button" className="modal-edit-btn" onClick={() => setEditingSubject(true)} aria-label="编辑主题">✏</button>
+                      <button type="button" className="modal-edit-btn" onClick={() => setEditingSubject(true)} aria-label="编辑主题"><EditIcon /></button>
                     </>
                   )}
                 </span>
@@ -2204,7 +2212,7 @@ function FolderContent({
                 <span className="modal-detail-label">拍摄时间</span>
                 <span className="modal-detail-value modal-subject-cell">
                   <span>{selectedPhoto.takenAt ? formatDate(selectedPhoto.takenAt) : <em className="modal-empty">未记录</em>}</span>
-                  <button type="button" className="modal-edit-btn" onClick={() => setEditingTakenAt(true)} aria-label="修改拍摄时间">✏</button>
+                  <button type="button" className="modal-edit-btn" onClick={() => setEditingTakenAt(true)} aria-label="修改拍摄时间"><EditIcon /></button>
                 </span>
                 {editingTakenAt && (
                   <PhotoTimeEditDialog
@@ -2259,7 +2267,7 @@ function FolderContent({
                           aria-label={editingGps ? "关闭位置搜索" : "修改位置"}
                           title={editingGps ? "关闭位置搜索" : "修改位置"}
                           onClick={() => setEditingGps((v) => !v)}
-                        >{editingGps ? "✕" : "✏"}</button>
+                        >{editingGps ? "✕" : <EditIcon />}</button>
                       </span>
                       {editingGps && (
                         <LocationSearchPanel

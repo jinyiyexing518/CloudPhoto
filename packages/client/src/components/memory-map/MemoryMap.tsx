@@ -12,6 +12,7 @@ import {
   updatePhotoGps,
 } from "../../services/photoApi";
 import MediaThumb from "../shared/MediaThumb";
+import EditIcon from "../shared/EditIcon";
 import LocationSearchPanel from "../shared/LocationSearchPanel";
 import { useToast } from "../../contexts/ToastContext";
 import { readGpsCoordinates } from "../../utils/gpsCoordinates";
@@ -710,7 +711,7 @@ export default function MemoryMap({
                       closeDetail();
                       openEditFor(selected.photo!, markerElement);
                     }}
-                  >✏️ 修改位置</button>
+                  ><EditIcon /> 修改位置</button>
                 )}
               </div>
             </div>

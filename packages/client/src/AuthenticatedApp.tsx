@@ -3200,7 +3200,7 @@ function AppContent() {
               tabIndex={activeTab === "folder" ? 0 : -1}
               hidden={activeTab !== "folder"}
             >
-              {workspaceUnavailable
+              {loading || loadError
                 ? (activeTab === "folder" ? renderWorkspaceStatus(true) : null)
                 : !photoListComplete
                   ? (activeTab === "folder" ? renderPhotoListProgress() : null)
