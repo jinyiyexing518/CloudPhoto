@@ -375,13 +375,16 @@ function checkHashedAssets(configPath) {
     fail(configPath, "built assets must contain one deferred AuthenticatedApp chunk");
   }
   const authenticatedAppBytes = readFileSync(authenticatedAppChunks[0]);
+  if (/\bfrom\s*["'][^"']*\/(?:usePwaInstall|installPrompt|PwaInstallEntry)-/.test(authenticatedAppBytes.toString())) {
+    fail(configPath, "the photo workspace must not require an installation helper to load");
+  }
   if (authenticatedAppBytes.length > 151_000) {
     fail(configPath, "deferred AuthenticatedApp chunk must stay at or below 151,000 B");
   }
   if (gzipSync(authenticatedAppBytes).length > 49_500) {
     fail(configPath, "deferred AuthenticatedApp chunk must stay at or below 49,500 B gzip");
   }
-  const interactionChunks = ["FilterBar", "LocationSearchPanel", "geocode", "accountManagementApi"].map(name => {
+  const interactionChunks = ["FilterBar", "LocationSearchPanel", "geocode", "accountManagementApi", "retryWorkspace", "authenticated"].map(name => {
     const chunks = currentAssets.filter(asset => basename(asset).startsWith(`${name}-`) && asset.endsWith(".js"));
     if (chunks.length !== 1) fail(configPath, `built assets must contain one deferred ${name} chunk`);
     return chunks[0];
@@ -584,7 +587,14 @@ function checkHashedAssets(configPath) {
   }
   const shellDigest = createHash("sha256")
     .update(readFileSync(join(dirname(configPath), "index.html"))).digest();
-  const shellManifestEntry = serviceWorker.match(/\{url:"index\.html",[^}]+\}/)?.[0];
+  const shellManifestEntry = serviceWorker.match(/\{url:"index\.html\?__cf_offline=1",[^}]+\}/)?.[0];
+  if (
+    !serviceWorker.includes('fallbackURL:"/index.html?__cf_offline=1"')
+    || serviceWorker.includes('url:"index.html"')
+    || serviceWorker.includes("createHandlerBoundToURL")
+  ) {
+    fail(configPath, "network navigations must not be pinned to the installed offline app shell");
+  }
   if (
     !shellManifestEntry?.includes(`revision:"${shellDigest.toString("hex")}"`)
     || !shellManifestEntry.includes(`integrity:"sha256-${shellDigest.toString("base64")}"`)

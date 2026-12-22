@@ -91,11 +91,10 @@ import { GroupProvider, useGroup } from "./contexts/GroupContext";
 import { useToast } from "./contexts/ToastContext";
 import OnThisDayCard from "./components/on-this-day/OnThisDayCard";
 import ErrorBoundary from "./components/shared/ErrorBoundary";
-import PhotoIcon from "./components/shared/PhotoIcon";
+import PhotoIcon, { supportsInlineSvg } from "./components/shared/PhotoIcon";
 import { focusMenuItem, handleMenuKeyDown } from "./components/shared/menuKeyboard";
 import DeploymentRecoveryNotice from "./components/shared/DeploymentRecoveryNotice";
 import { isScrollableModalTouchTarget, restoreFocus } from "./components/shared/modalFocus";
-import { getPwaInstallGuidance } from "./pwa/installPrompt";
 import { usePwaInstall } from "./pwa/usePwaInstall";
 import {
   activatePwaUpdate,
@@ -1576,7 +1575,12 @@ function AppContent() {
   // Global drag-over: desktop-only (only attach on non-touch devices)
   useEffect(() => {
     // Skip on touch-primary devices to avoid interfering with touch scroll
-    if (!window.matchMedia || window.matchMedia("(hover: none)").matches) return;
+    try {
+      if (window.matchMedia?.("(hover: none)")?.matches !== false) return;
+    } catch {
+      console.warn("[Workspace] Cannot detect hover support; drag and drop disabled");
+      return;
+    }
     let enterCount = 0;
     const onDragEnter = (e: DragEvent) => {
       if (!e.dataTransfer?.types.includes("Files")) return;
@@ -2414,11 +2418,6 @@ function AppContent() {
     });
   };
 
-  const installGuideText = useMemo(
-    () => getPwaInstallGuidance(pwaInstall.platform),
-    [pwaInstall.platform],
-  );
-
   const installBannerText = pwaInstall.mode === "ios" ? "添加到主屏幕" : "安装到设备";
   const workspaceUnavailable = loading || loadError || photos.length === 0;
   const renderPhotoListProgress = () => (
@@ -2506,9 +2505,7 @@ function AppContent() {
         onFocusCapture={handleNavigationFocusCapture}
         onKeyDownCapture={revealHeader}
       >
-        <svg className="app-logo-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-          <path d="M12 15.2c1.77 0 3.2-1.43 3.2-3.2s-1.43-3.2-3.2-3.2S8.8 10.23 8.8 12s1.43 3.2 3.2 3.2zM9 3L7.17 5H4C2.9 5 2 5.9 2 7v13c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V7c0-1.1-.9-2-2-2h-3.17L15 3H9zm3 14.5c-2.49 0-4.5-2.01-4.5-4.5S9.51 8.5 12 8.5s4.5 2.01 4.5 4.5-2.01 4.5-4.5 4.5z"/>
-        </svg>
+        <img className="app-logo-icon" src="/favicon.svg" alt="" />
         <h1>
           Cloud Photo
           <span className="header-greeting">{greetingText}</span>
@@ -2657,7 +2654,7 @@ function AppContent() {
         <AuxiliaryLazyBoundary label="安装指引">
           <Suspense fallback={null}>
             <InstallGuideDialog
-              instructions={installGuideText}
+              instructions={pwaInstall.instructions}
               isStandalone={isStandalone}
               onClose={() => setShowInstallGuide(false)}
               restoreFocusTo={installGuideRestoreFocusRef.current}
@@ -2744,7 +2741,7 @@ function AppContent() {
                       aria-label={uploadPaused ? "继续上传" : "暂停上传（当前文件传完后暂停）"}
                       title={uploadPaused ? "继续上传" : "暂停上传（当前文件传完后暂停）"}
                     >
-                      {uploadPaused ? (
+                      {!supportsInlineSvg ? (uploadPaused ? "▶" : "Ⅱ") : uploadPaused ? (
                         <svg width="14" height="14" viewBox="0 0 14 14" fill="currentColor" aria-hidden="true">
                           <polygon points="3,1 13,7 3,13" />
                         </svg>

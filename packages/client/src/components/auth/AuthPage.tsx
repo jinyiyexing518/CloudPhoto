@@ -54,6 +54,8 @@ const loadRegisterForm = () => {
   return registerFormPromise;
 };
 const RegisterForm = lazy(loadRegisterForm);
+const preloadRegisterForm = () => { void loadRegisterForm(); };
+
 function InstallGuidance() {
   return <p>浏览器菜单安装；iOS：分享 → 添加到主屏幕。</p>;
 }
@@ -82,12 +84,7 @@ export default function AuthPage(props: AuthPageProps) {
       <div className="auth-shell">
         <section className="auth-brand" aria-labelledby="auth-brand-title">
           <div className="auth-logo">
-            <span className="auth-logo-mark" aria-hidden="true">
-              <svg viewBox="0 0 48 48" focusable="false">
-                <path d="M15.5 37h20a9.5 9.5 0 0 0 1.1-18.94A13 13 0 0 0 11.48 19.8 8.7 8.7 0 0 0 15.5 37Z" />
-                <path d="M19 26.5 23 31l7-8" />
-              </svg>
-            </span>
+            <img className="auth-logo-mark" src="/favicon.svg" alt="" />
             <span className="auth-logo-text" id="auth-brand-title">CloudPhoto</span>
           </div>
           <div className="auth-brand-copy">
@@ -176,36 +173,25 @@ function AuthPanel({ onAuthIntent, basic = false }: AuthPageProps & { basic?: bo
       </header>
 
       <div className="auth-tabs" role="tablist" aria-label="账号入口">
-        <button
-          ref={loginTabRef}
-          id="login-tab"
-          className={`auth-tab${tab === "login" ? " active" : ""}`}
-          type="button"
-          role="tab"
-          aria-selected={tab === "login"}
-          aria-controls="login-panel"
-          tabIndex={tab === "login" ? 0 : -1}
-          onClick={() => switchTab("login")}
-          onKeyDown={handleTabKeyDown}
-        >
-          登录
-        </button>
-        <button
-          ref={registerTabRef}
-          id="register-tab"
-          className={`auth-tab${tab === "register" ? " active" : ""}`}
-          type="button"
-          role="tab"
-          aria-selected={tab === "register"}
-          aria-controls="register-panel"
-          tabIndex={tab === "register" ? 0 : -1}
-          onClick={() => switchTab("register")}
-          onPointerEnter={() => void loadRegisterForm()}
-          onFocus={() => void loadRegisterForm()}
-          onKeyDown={handleTabKeyDown}
-        >
-          注册
-        </button>
+        {(["login", "register"] as const).map((key) => (
+          <button
+            key={key}
+            ref={key === "login" ? loginTabRef : registerTabRef}
+            id={`${key}-tab`}
+            className={`auth-tab${tab === key ? " active" : ""}`}
+            type="button"
+            role="tab"
+            aria-selected={tab === key}
+            aria-controls={`${key}-panel`}
+            tabIndex={tab === key ? 0 : -1}
+            onClick={() => switchTab(key)}
+            onPointerEnter={key === "register" ? preloadRegisterForm : undefined}
+            onFocus={key === "register" ? preloadRegisterForm : undefined}
+            onKeyDown={handleTabKeyDown}
+          >
+            {key === "login" ? "登录" : "注册"}
+          </button>
+        ))}
       </div>
 
       {tab === "login" && error && (

@@ -8,11 +8,15 @@ import { reportLazyBoundaryFailure } from "./pwa/deploymentRecovery";
 import { getToken, preloadApiHedgePolicy } from "./services/http";
 
 let authenticatedAppPromise: Promise<typeof import("./AuthenticatedApp")> | undefined;
+const importWorkspace = () => import("./AuthenticatedApp");
 
 function loadAuthenticatedApp() {
   if (!authenticatedAppPromise) {
     void preloadApiHedgePolicy().catch(reportLazyBoundaryFailure);
-    authenticatedAppPromise = import("./AuthenticatedApp");
+    authenticatedAppPromise = importWorkspace().catch(async (error) => {
+      const { default: retryWorkspace } = await import("./pwa/retryWorkspace");
+      return retryWorkspace(error, importWorkspace);
+    });
     void authenticatedAppPromise.catch(reportLazyBoundaryFailure);
   }
   return authenticatedAppPromise;

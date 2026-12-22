@@ -114,7 +114,7 @@ test("global file drag prevents navigation but blocks overlay and tab changes be
   assert.match(appSource, /addEventListener\("dragover", onDragOver, true\)/);
   assert.match(appSource, /addEventListener\("drop", onDrop, true\)/);
   assert.match(appSource, /const onDragLeave =[\s\S]*enterCount = Math\.max\(0, enterCount - 1\)[\s\S]*setIsDragOver\(false\)/);
-  assert.match(appSource, /if \(window\.matchMedia\("\(hover: none\)"\)\.matches\) return/);
+  assert.match(appSource, /if \(window\.matchMedia\?\.\("\(hover: none\)"\)\?\.matches !== false\) return/);
 });
 
 test("normal drag remains navigation-only and the authenticated Header install marker stays absent", () => {

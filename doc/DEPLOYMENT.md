@@ -28,7 +28,7 @@
 
 首轮发布还必须保护发布瞬间的当前生产代：通过上述已 pin HTML 提取入口 JS/CSS 和 modulepreload，再递归扫描其同源 hashed `.js`/`.css` 引用并下载原始字节。每个响应必须为 200 且保持 `text/javascript`/`application/javascript` 或 `text/css`，跨域、非 hash、source map、HTML fallback、空响应、非法 UTF-8、超过 512 个资源或超过 64 MiB 均拒绝发布。抓取代次与固定历史 CSS 都是首轮必需代次；若当前构建加两类 bootstrap 无法完整装入代数/字节预算，部署失败而不是淘汰其中一代。这样不只修复 2026-08-11 已受困 CSS，也不会在第一次启用 manifest 时删除当时生产 app shell 正在使用的 lazy JS/CSS。
 
-该保留层是旧客户端的必要恢复面：旧 active Service Worker 可能继续返回缓存的 `index.html`/入口 JS，根本不会执行当前 `deploymentRecovery.ts`。只要其代次仍在窗口内，新标签即可加载旧 app shell 的精确 lazy JS/CSS，waiting worker 保持 waiting，不强制接管其他标签或 PWA。新版客户端遇到资源缺失只提供手动兼容入口，不再尝试刷新整个页面。
+该保留层是旧客户端的必要恢复面：旧 active Service Worker 可能继续返回缓存的 `index.html`/入口 JS，根本不会执行当前 `deploymentRecovery.ts`。只要其代次仍在窗口内，新标签即可加载旧 app shell 的精确 lazy JS/CSS，waiting worker 保持 waiting，不强制接管其他标签或 PWA。首次过渡时旧 worker 需按原有生命周期退出；新 worker 不再用离线首页覆盖正常联网导航。
 
 ### 上传内存与并发边界
 
@@ -209,7 +209,7 @@ Azure 登录成功后、最终 deploy-local target fence 前，workflow 使用 `
 
 Service Worker 的 `index.html` 预缓存必须使用构建产物字节计算的 SHA-256 `integrity`，并将相同摘要作为 revision，不能只依赖旧的缓存标签。部署切换时返回旧 HTML 会使新 worker 安装失败而保留原可用版本；后续检查重新安装。新的摘要键同时避开旧版无完整性校验时可能写错的页面。`check-static-cache-config.mjs` 验证构建 HTML 与 manifest 一致，浏览器回归验证错版拒绝和旧键恢复；不得以清空用户私有数据或关闭 Service Worker 替代修复。
 
-恢复专用的 `__cf_reload` 导航绕过 Workbox 的应用壳回退，普通导航仍支持离线应用壳。`app-code-v1` 读写同时核对 HTTP 200 与 JS/CSS 类型，旧错误命中只对该资源跳过 HTTP 缓存。登录或注册提交以及传输期间禁止激活或刷新；已有 waiting worker 不重复检查更新。无控制器的标签等待 worker 激活，已有控制器的标签等待 `controllerchange`。用 `yarn test:photo-cover-browser` 验证手机登录和错误缓存修复；该命令会重建本地 fixture，发布构建必须在其后单独生成。
+普通 `/` 和 `/index.html` 导航先重验证首页，4 秒超时、非 200、非 HTML 或缺少有效入口脚本才使用已校验的 `index.html?__cf_offline=1` 预缓存。独立键避免 Workbox 默认目录匹配先返回旧首页；`__cf_reload` 的显式更新不走回退。`app-code-v1` 读写核对 HTTP 200 与 JS/CSS 类型，错误的 HTML 或 5xx 只重取对应资源一次。工作区样式预载仍失败时，从同一构建按需加载样式文本再重新导入工作区；正常首页不预载或预缓存修复代码。登录或注册提交以及传输期间禁止激活或刷新；已有 waiting worker 不重复检查更新。无控制器的标签等待 worker 激活，已有控制器的标签等待 `controllerchange`。用 `yarn test:photo-cover-browser` 验证手机登录和错误缓存修复；该命令会重建本地 fixture，发布构建必须在其后单独生成。
 
 若线上版本正确但旧页面仍停在 `waiting`，先区分部署版本、当前页面脚本与等待中的 worker。仅更新事件及切换超时会发起限时 3 秒的同源 `no-store` 入口比对，不给正常登录增加探测。只有确认响应是 200 HTML 且含不同的合法同源哈希入口才提示更新。代码加载失败与更新激活分开；工作区已经挂载、断网重连或任务结束均不触发自动导航。
 

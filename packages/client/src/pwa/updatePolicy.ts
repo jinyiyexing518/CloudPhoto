@@ -5,7 +5,6 @@ export const PWA_OFFLINE_READY_EVENT = "cloudphoto-pwa-offline-ready";
 
 export interface PwaUpdateBrowserWindow extends EventTarget, Partial<Pick<Window, "document" | "fetch" | "navigator">> {
   __CF_PWA_UPDATE_READY__?: boolean;
-  __CF_UPDATE_SW__?: (reloadPage?: boolean) => Promise<void>;
   __CF_SW_REGISTRATION__?: ServiceWorkerRegistration;
   __CF_SW_CONTAINER__?: ServiceWorkerContainer;
   __CF_HARD_REFRESH__?: () => void;

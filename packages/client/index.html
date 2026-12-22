@@ -13,6 +13,15 @@
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="apple-touch-icon" sizes="180x180" type="image/png" href="/apple-touch-icon.png" />
     <title>Cloud Photo</title>
+    <script>
+      // Vite can start preloading a restored workspace before React mounts.
+      if (typeof Promise.allSettled !== "function") {
+        Promise.allSettled = values => Promise.all(Array.from(values, value => Promise.resolve(value).then(
+          value => ({ status: "fulfilled", value }),
+          reason => ({ status: "rejected", reason })
+        )));
+      }
+    </script>
     <style>
       #boot-help { text-align: center; padding: 32vh 16px 0; font: 16px/1.6 system-ui, sans-serif; color: #334155; animation: boot-wait 4s step-end; }
       #boot-help a { display: inline-block; padding: 12px; color: #0067b8; }

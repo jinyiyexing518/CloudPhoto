@@ -10,6 +10,7 @@ import { readFile } from "node:fs/promises";
 const appVersion = process.env.npm_package_version ?? "0.0.0";
 const buildTime = new Date().toISOString();
 const clientDir = path.dirname(fileURLToPath(import.meta.url));
+const offlineShell = "index.html?__cf_offline=1";
 
 // Workbox serializes both hooks into sw.js. Reject old SPA fallbacks on read
 // as well as on write, and bypass the HTTP cache only to repair a bad hit.
@@ -295,7 +296,8 @@ export default defineConfig({
           if (!shell) throw new Error("Missing app shell in precache manifest");
           const bytes = await readFile(path.join(clientDir, "dist", "index.html"));
           const digest = createHash("sha256").update(bytes).digest();
-          // A new key also repairs shells cached without integrity by older workers.
+          // Keep the verified offline document out of Workbox's cache-first match for /.
+          shell.url = offlineShell;
           shell.revision = digest.toString("hex");
           shell.integrity = `sha256-${digest.toString("base64")}`;
           return { manifest, warnings: [] };
@@ -310,10 +312,37 @@ export default defineConfig({
           "assets/updateCheckPolicy-*.js",
           "assets/workbox-window*.js",
         ],
-        navigateFallback: "/index.html",
-        navigateFallbackDenylist: [/^\/online\.html(?:\?|$)/, /[?&]__cf_reload=\d+(?:&|$)/],
+        navigateFallback: null,
         skipWaiting: false,
         runtimeCaching: [
+          {
+            urlPattern: ({ request, url, sameOrigin }) =>
+              sameOrigin && request.mode === "navigate"
+              && (url.pathname === "/" || url.pathname === "/index.html")
+              && !url.searchParams.has("__cf_reload"),
+            handler: "NetworkOnly",
+            options: {
+              precacheFallback: { fallbackURL: `/${offlineShell}` },
+              plugins: [{
+                requestWillFetch: async ({ request, state }) => {
+                  const controller = new AbortController();
+                  if (state) state.homeTimeout = globalThis.setTimeout(() => controller.abort(), 4_000);
+                  return new Request(request, { cache: "no-cache", signal: controller.signal });
+                },
+                handlerDidComplete: async ({ state }) => {
+                  if (state?.homeTimeout !== undefined) globalThis.clearTimeout(state.homeTimeout as number);
+                },
+                fetchDidSucceed: async ({ response }) => {
+                  if (response.status !== 200
+                    || !/^text\/html\b/i.test(response.headers.get("content-type") ?? "")
+                    || !/<script\b[^>]*src="\/assets\/index-[\w-]{8,}\.js"/.test(await response.clone().text())) {
+                    throw new Error("CloudPhoto home page unavailable");
+                  }
+                  return response;
+                },
+              }],
+            },
+          },
           {
             urlPattern: ({ url, request, sameOrigin }) =>
               sameOrigin &&
@@ -328,10 +357,10 @@ export default defineConfig({
                 requestWillFetch: async ({ request, state }) =>
                   state?.retryAppCode ? new Request(request, { cache: "reload" }) : request,
                 fetchDidSucceed: async ({ request, response }) => {
-                  // A temporary HTML fallback must not turn login into a document reload.
-                  if (request.cache !== "reload" && response.status === 200
-                    && /\.(js|css)$/.test(new URL(request.url).pathname)
-                    && /^text\/html\b/i.test(response.headers.get("content-type") ?? "")) {
+                  // Retry the specific script/style, never the login or document.
+                  if (request.cache !== "reload" && /\.(js|css)$/.test(new URL(request.url).pathname)
+                    && (response.status >= 500 || (response.status === 200
+                      && /^text\/html\b/i.test(response.headers.get("content-type") ?? "")))) {
                     return fetch(request, { cache: "reload" });
                   }
                   return response;

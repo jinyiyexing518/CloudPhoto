@@ -217,7 +217,7 @@ test("phone FAB defaults to one safe-area-aware 48px launcher", () => {
     /requestAnimationFrame\(\(\) => compactToggleRef\.current\?\.focus\(\)\)/,
     "Escape must collapse and restore focus to the launcher",
   );
-  assert.match(workspaceFab, /const compact = window\.matchMedia\("\(max-width: 480px\)"\)\.matches/);
+  assert.match(workspaceFab, /const compact = window\.innerWidth <= 480/);
   assert.doesNotMatch(workspaceFab, /restoreAfterHidden/);
 
   const narrowSection = mediaBlock(480);

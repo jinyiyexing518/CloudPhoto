@@ -298,12 +298,14 @@ async function createFixtureServer({
   metadataGate,
   stalePrecacheHtml = false,
   failWorkspaceOnce = false,
+  failWorkspaceScriptOnce = false,
   failCacheSupport = false,
 } = {}) {
   let mediaMode = initialMediaMode;
   let photoListDelayMs = initialPhotoListDelayMs;
   let serveStaleHtml = stalePrecacheHtml;
   let stuckUpdate = false;
+  let shellUnavailable = false;
   const stalledMediaResponses = new Set();
   const stats = {
     logins: 0,
@@ -521,6 +523,11 @@ async function createFixtureServer({
   const server = http.createServer(async (request, response) => {
     const url = new URL(request.url, "http://localhost");
     if (url.pathname === "/" && url.searchParams.has("__cf_reload")) stats.recoveryNavigations++;
+    if (shellUnavailable && (url.pathname === "/" || url.pathname === "/index.html")) {
+      response.writeHead(503, { "content-type": "text/html", "cache-control": "no-store" });
+      response.end("<title>Temporarily offline</title>");
+      return;
+    }
     if (stuckUpdate && url.pathname === "/sw.js") {
       response.writeHead(200, { "content-type": "text/javascript", "cache-control": "no-store" });
       response.end(`self.addEventListener("message", e => {
@@ -548,6 +555,12 @@ async function createFixtureServer({
         "content-type": "text/html", "cache-control": "no-store", "x-content-type-options": "nosniff",
       });
       response.end("<!doctype html><title>Wrong shell</title>");
+      return;
+    }
+    if (failWorkspaceScriptOnce && !stats.workspaceFailures && /^\/assets\/AuthenticatedApp-.*\.js$/.test(url.pathname)) {
+      stats.workspaceFailures++;
+      response.writeHead(503, { "cache-control": "no-store" });
+      response.end("temporarily unavailable");
       return;
     }
     if (url.pathname === "/private-cache-fence.js" && fenceMode !== "real") {
@@ -751,6 +764,9 @@ async function createFixtureServer({
     stats,
     publishStuckUpdate() {
       stuckUpdate = true;
+    },
+    setShellUnavailable(value) {
+      shellUnavailable = value;
     },
     setMediaMode(next) {
       mediaMode = next;
@@ -966,15 +982,22 @@ test("refused input focus or a failed sign-in UI still leaves a working phone lo
   const fixture = await createFixtureServer({ fenceMode: "real" });
   const browser = await launchBrowser(executable);
   try {
-    for (const fault of ["focus", "render"]) {
+    for (const fault of ["focus", "svg", "render"]) {
       const page = await openPage(browser, `
-        if (${JSON.stringify(fault)} === "focus") {
+        const fault = ${JSON.stringify(fault)};
+        if (fault === "focus") {
           HTMLInputElement.prototype.focus = () => { throw new DOMException("Focus denied", "NotAllowedError"); };
-        } else {
+        } else if (fault === "svg") {
           const create = Document.prototype.createElementNS;
           Document.prototype.createElementNS = function(namespace, tag, ...args) {
-            if (tag === "svg" && !window.allowIcons) throw new DOMException("Not supported", "NotSupportedError");
+            if (tag === "svg") throw new DOMException("Not supported", "NotSupportedError");
             return create.call(this, namespace, tag, ...args);
+          };
+        } else {
+          const set = Element.prototype.setAttribute;
+          Element.prototype.setAttribute = function(key, value) {
+            if (key === "class" && value === "auth-brand") throw new Error("Brand unavailable");
+            return set.call(this, key, value);
           };
         }
       `);
@@ -985,10 +1008,12 @@ test("refused input focus or a failed sign-in UI still leaves a working phone lo
         await sleep(350);
         assert.equal(await page.evaluate('document.querySelector(".error-boundary-card")?.innerText ?? ""'), "", fault);
         assert.equal(await page.evaluate('!!document.querySelector(".auth-basic")'), fault === "render");
-        await page.evaluate('window.allowIcons = true; document.querySelector("#register-tab").click()');
+        await page.evaluate('document.querySelector("#register-tab").click()');
         await waitFor(() => page.evaluate('!!document.querySelector("#register-panel input[type=email]")'));
         await page.evaluate('document.querySelector("#login-tab").click()');
         await submitMobileLogin(page);
+        await waitFor(() => page.evaluate('!!document.querySelector(".error-boundary-card,.photo-card")'));
+        assert.equal(await page.evaluate('document.querySelector(".error-boundary-card")?.innerText ?? ""'), "", fault);
         await waitForCards(page);
         await page.evaluate('document.querySelector("#user-menu-trigger").click()');
         await waitFor(() => page.evaluate('!!document.querySelector(".user-menu-item--danger")'));
@@ -998,13 +1023,61 @@ test("refused input focus or a failed sign-in UI still leaves a working phone lo
         page.close();
       }
     }
-    assert.equal(fixture.stats.logins, 2);
+    assert.equal(fixture.stats.logins, 3);
     assert.equal(fixture.stats.recoveryNavigations, 0);
   } finally {
     await browser.dispose();
     await fixture.close();
   }
 });
+
+for (const fault of ["install module", "display mode", "preferences", "preload API", "workspace stylesheet"]) {
+  test(`the original home page opens the photo workspace even with broken ${fault}`, async () => {
+    const executable = await findBrowser();
+    assert.ok(executable);
+    await buildFixtureClient();
+    const fixture = await createFixtureServer({ fenceMode: "real" });
+    const browser = await launchBrowser(executable);
+    const page = await openPage(browser, `
+      const fault = ${JSON.stringify(fault)};
+      if (fault === "preload API") delete Promise.allSettled;
+      if (fault === "workspace stylesheet") delete Navigator.prototype.serviceWorker;
+      if (fault === "display mode") {
+        window.matchMedia = () => { throw new DOMException("Display mode restricted", "SecurityError"); };
+      }
+      if (fault === "preferences") {
+        const read = Storage.prototype.getItem;
+        Storage.prototype.getItem = function(key) {
+          if (key.startsWith("cf_")) throw new Error("Storage not supported");
+          return read.call(this, key);
+        };
+      }
+    `);
+    try {
+      await setViewport(page, 390, 844, true);
+      if (fault === "install module") {
+        await page.send("Network.setBlockedURLs", { urls: ["*/assets/usePwaInstall-*.js", "*/assets/installPrompt-*.js"] });
+      }
+      if (fault === "workspace stylesheet") {
+        await page.send("Network.setBlockedURLs", { urls: ["*/assets/AuthenticatedApp-*.css*"] });
+      }
+      await page.send("Page.navigate", { url: fixture.origin + "/" });
+      await submitMobileLogin(page);
+      await waitFor(() => page.evaluate('!!document.querySelector(".error-boundary-card,.photo-card")'));
+      assert.equal(await page.evaluate('document.querySelector(".error-boundary-card")?.innerText ?? ""'), "");
+      await waitForCards(page);
+      assert.equal(await page.evaluate("location.href"), fixture.origin + "/");
+      assert.equal(await page.evaluate('getComputedStyle(document.querySelector(".photo-grid")).display'), "grid");
+      assert.equal(fixture.stats.logins, 1);
+      assert.equal(fixture.stats.recoveryNavigations, 0);
+      assert.equal(fixture.stats.apiPhotos, 1);
+    } finally {
+      page.close();
+      await browser.dispose();
+      await fixture.close();
+    }
+  });
+}
 
 test("mobile login survives a bad workspace stylesheet without reloading or resubmitting credentials", async () => {
   const executable = await findBrowser();
@@ -1176,6 +1249,72 @@ test("blocked phone storage allows a temporary login, folder access and logout w
   }
 });
 
+test("an installed phone opens the live root without replacing another tab and can still open the offline shell", async () => {
+  const executable = await findBrowser();
+  assert.ok(executable);
+  await buildFixtureClient();
+  const fixture = await createFixtureServer({ fenceMode: "real" });
+  const browser = await launchBrowser(executable);
+  const first = await openPage(browser, "");
+  const next = await openPage(browser, "");
+  const entry = 'document.querySelector("script[type=module]")?.getAttribute("src")';
+  try {
+    await setViewport(next, 390, 844, true);
+    await navigate(first, fixture.origin);
+    await ensureServiceWorkerControl(first, fixture.origin);
+    await waitFor(() => first.evaluate('!!document.querySelector("#login-username")'));
+    const installed = await first.evaluate(entry);
+    await first.evaluate('document.querySelector("#login-username").value = "pending-input"');
+    fixture.publishStuckUpdate();
+    await first.evaluate('navigator.serviceWorker.getRegistration().then(reg => reg.update()).then(() => true)');
+    await waitFor(() => first.evaluate('navigator.serviceWorker.getRegistration().then(reg => !!reg.waiting)'));
+
+    await next.send("Page.navigate", { url: fixture.origin + "/" });
+    await waitFor(() => next.evaluate('!!document.querySelector("#login-username")'));
+    assert.equal(await next.evaluate(entry), "/assets/index-next2026.js", "root must not be pinned to an old worker");
+    assert.equal(await next.evaluate("location.href"), fixture.origin + "/");
+    assert.equal(await first.evaluate('document.querySelector("#login-username").value'), "pending-input");
+    assert.equal(await first.evaluate(entry), installed);
+
+    fixture.setShellUnavailable(true);
+    await next.send("Page.navigate", { url: fixture.origin + "/?offline-probe=1" });
+    await waitFor(() => next.evaluate('location.search === "?offline-probe=1" && !!document.querySelector("#login-username")'));
+    assert.equal(await next.evaluate(entry), installed);
+    assert.equal(fixture.stats.recoveryNavigations, 0);
+  } finally {
+    first.close();
+    next.close();
+    await browser.dispose();
+    await fixture.close();
+  }
+});
+
+test("a temporary workspace script failure is repaired without a document reload or another login", async () => {
+  const executable = await findBrowser();
+  assert.ok(executable);
+  await buildFixtureClient();
+  const fixture = await createFixtureServer({ fenceMode: "real", failWorkspaceScriptOnce: true });
+  const browser = await launchBrowser(executable);
+  const page = await openPage(browser, "");
+  try {
+    await setViewport(page, 390, 844, true);
+    await navigate(page, fixture.origin);
+    await ensureServiceWorkerControl(page, fixture.origin);
+    await submitMobileLogin(page);
+    await waitFor(() => page.evaluate('!!document.querySelector(".error-boundary-card,.photo-card")'));
+    assert.equal(fixture.stats.workspaceFailures, 1);
+    assert.equal(await page.evaluate('document.querySelector(".error-boundary-card")?.innerText ?? ""'), "");
+    await waitForCards(page);
+    assert.equal(fixture.stats.logins, 1);
+    assert.equal(fixture.stats.recoveryNavigations, 0);
+    assert.equal(await page.evaluate("location.pathname"), "/");
+  } finally {
+    page.close();
+    await browser.dispose();
+    await fixture.close();
+  }
+});
+
 test("one explicit update can leave a stuck worker and the current login stops offering the same update", async () => {
   const executable = await findBrowser();
   assert.ok(executable);
@@ -1321,12 +1460,12 @@ test("ordinary mobile workspace errors offer an in-place retry, not a version up
   const fixture = await createFixtureServer({ fenceMode: "real" });
   const browser = await launchBrowser(executable);
   const page = await openPage(browser, `
-    const read = Storage.prototype.getItem;
-    Storage.prototype.getItem = function(key) {
-      if (key === "cf_grid_size") throw new Error("Temporary preference error");
-      return read.call(this, key);
+    const set = Element.prototype.setAttribute;
+    Element.prototype.setAttribute = function(key, value) {
+      if (key === "data-workspace-policy") throw new Error("Temporary render error");
+      return set.call(this, key, value);
     };
-    window.restorePreferences = () => { Storage.prototype.getItem = read; };
+    window.restoreRender = () => { Element.prototype.setAttribute = set; };
   `);
   try {
     await setViewport(page, 390, 844, true);
@@ -1334,7 +1473,7 @@ test("ordinary mobile workspace errors offer an in-place retry, not a version up
     await submitMobileLogin(page);
     await waitFor(() => page.evaluate('!!document.querySelector(".error-boundary-retry")'));
     assert.equal(await page.evaluate('document.querySelector(".error-boundary-retry").textContent'), "重试");
-    await page.evaluate('window.restorePreferences(); document.querySelector(".error-boundary-retry").click()');
+    await page.evaluate('window.restoreRender(); document.querySelector(".error-boundary-retry").click()');
     await waitForCards(page);
     assert.equal(fixture.stats.recoveryNavigations, 0);
     assert.equal(fixture.stats.logins, 1);

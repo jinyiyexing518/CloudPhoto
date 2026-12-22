@@ -1,17 +1,17 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { useToast } from "../contexts/ToastContext";
-import { getPwaInstallGuidance } from "./installPrompt";
+import { getPwaInstallController, getPwaInstallGuidance } from "./installPrompt";
 import {
   activatePwaUpdate,
   isPwaUpdateReady,
   PWA_UPDATE_READY_EVENT,
   type PwaUpdateBrowserWindow,
 } from "./updatePolicy";
-import { usePwaInstall } from "./usePwaInstall";
 
 export default function PwaInstallEntry() {
   const showToast = useToast();
-  const pwaInstall = usePwaInstall();
+  const controller = getPwaInstallController();
+  const pwaInstall = useSyncExternalStore(controller.subscribe, controller.getSnapshot);
   const [installGuide, setInstallGuide] = useState<string[] | null>(null);
   const [updateReady, setUpdateReady] = useState(
     () => typeof window !== "undefined" && isPwaUpdateReady(window as PwaUpdateBrowserWindow),
@@ -56,7 +56,7 @@ export default function PwaInstallEntry() {
 
   const handleInstallApp = async () => {
     try {
-      const result = await pwaInstall.requestInstall();
+      const result = await controller.requestInstall();
       if (result.status === "guidance") {
         setInstallGuide(getPwaInstallGuidance(pwaInstall.platform));
       } else if (result.status === "prompted" && result.outcome === "accepted") {

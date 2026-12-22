@@ -141,10 +141,15 @@ export function installPwaUpdateChecks(
   const onError = options.onError ?? ((error: unknown) => {
     console.warn("[PWA] Background update check failed:", error);
   });
-  const standalone = options.standalone ?? (
-    target.matchMedia?.("(display-mode: standalone)").matches === true
-    || connection.standalone === true
-  );
+  let standalone = options.standalone;
+  if (standalone === undefined) {
+    try {
+      standalone = connection.standalone === true || target.matchMedia?.("(display-mode: standalone)")?.matches === true;
+    } catch (error) {
+      onError(error);
+      standalone = false;
+    }
+  }
   let lastStartedAt = now();
   let updateInFlight = false;
 

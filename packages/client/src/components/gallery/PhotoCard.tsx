@@ -34,7 +34,7 @@ import {
   openPhotoOriginal,
 } from "./photoCardContextMenu";
 import { formatPhotoDate } from "../../utils/dateFormat";
-import PhotoIcon from "../shared/PhotoIcon";
+import PhotoIcon, { supportsInlineSvg } from "../shared/PhotoIcon";
 import { focusMenuItem, handleMenuKeyDown } from "../shared/menuKeyboard";
 import { useModalFocusBoundary } from "../shared/useModalFocusBoundary";
 
@@ -932,7 +932,7 @@ function PhotoCard({
               aria-label={`${gifPaused ? "继续播放" : "暂停"}动图 ${displayName}`}
               title={gifPaused ? "继续播放" : "暂停动图"}
             >
-              {gifPaused ? (
+              {!supportsInlineSvg ? (gifPaused ? "▶" : "Ⅱ") : gifPaused ? (
                 <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
                   <path d="M8 5v14l11-7z" />
                 </svg>

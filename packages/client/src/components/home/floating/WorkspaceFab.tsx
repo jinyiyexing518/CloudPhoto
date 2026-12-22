@@ -146,7 +146,7 @@ export default function WorkspaceFab({
     desktopTarget: React.RefObject<HTMLButtonElement>,
     restoreFocus: boolean,
   ) => {
-    const compact = window.matchMedia("(max-width: 480px)").matches;
+    const compact = window.innerWidth <= 480;
     setCompactExpanded(false);
     if (compact && !restoreFocus) compactToggleRef.current?.focus();
     action();
@@ -159,7 +159,7 @@ export default function WorkspaceFab({
   }, []);
 
   const openSidebarFromFab = useCallback((event: ReactMouseEvent<HTMLButtonElement>) => {
-    const compact = window.matchMedia("(max-width: 480px)").matches;
+    const compact = window.innerWidth <= 480;
     const restoreTarget = compact ? compactToggleRef.current : event.currentTarget;
     setCompactExpanded(false);
     onOpenSidebar(restoreTarget ?? event.currentTarget);

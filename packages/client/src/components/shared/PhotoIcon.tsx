@@ -27,7 +27,26 @@ const paths = {
   trash: "M3 6h18M9 6V3h6v3m-10 0 1 14h12l1-14m-9 4v6m4-6v6",
 };
 
+const symbols: Record<keyof typeof paths, string> = {
+  timeline: "◷", folder: "▤", folderOpen: "▥", moments: "✧", map: "◎", capsule: "◫",
+  story: "▶", image: "▧", home: "⌂", group: "♙", filter: "☰", edit: "✎", check: "✓",
+  close: "×", expand: "⛶", collapse: "↙", previous: "‹", next: "›", download: "↓",
+  copy: "⧉", favorite: "♡", share: "↑", move: "→", zoom: "⊕", mic: "♪", trash: "×",
+};
+
+export const supportsInlineSvg = (() => {
+  try {
+    return !!document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  } catch {
+    console.warn("[Icons] Inline SVG unavailable; using text symbols");
+    return false;
+  }
+})();
+
 export default function PhotoIcon({ name, filled = false }: { name: keyof typeof paths; filled?: boolean }) {
+  if (!supportsInlineSvg) {
+    return <span aria-hidden="true">{filled && name === "favorite" ? "♥" : symbols[name]}</span>;
+  }
   return (
     <svg
       width="18"

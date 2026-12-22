@@ -70,6 +70,21 @@ test("detects installed display mode inside the deferred policy chunk", () => {
   disposeIos();
 });
 
+test("a restricted display-mode query preserves the regular browser update schedule", () => {
+  const target = new FakeWindow();
+  const errors = [];
+  target.matchMedia = () => { throw new DOMException("Restricted", "SecurityError"); };
+  const dispose = installPwaUpdateChecks({ update: async () => {} }, {
+    target,
+    document: new FakeDocument(),
+    navigator: { onLine: true },
+    onError: error => errors.push(error.name),
+  });
+  assert.deepEqual(errors, ["SecurityError"]);
+  assert.equal([...target.intervals.values()][0].delay, PWA_BROWSER_UPDATE_INTERVAL_MS);
+  dispose();
+});
+
 test("defers the first explicit update and coalesces foreground triggers", async () => {
   const target = new FakeWindow();
   const pageDocument = new FakeDocument();

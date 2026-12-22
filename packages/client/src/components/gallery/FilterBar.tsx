@@ -1,7 +1,7 @@
 
 import { useState, useLayoutEffect, useRef } from "react";
 import { countActiveFilters, emptyFilter, type FilterState, type GridSize } from "./filterState";
-import PhotoIcon from "../shared/PhotoIcon";
+import PhotoIcon, { supportsInlineSvg } from "../shared/PhotoIcon";
 import {
   createFilterNameDebouncer,
   type FilterNameDebouncer,
@@ -100,10 +100,10 @@ export default function FilterBar({
       <div className="filter-main-row">
         <div className="filter-search-row">
           <div className="search-input-wrap">
-            <svg className="search-icon" viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg">
+            {supportsInlineSvg && <svg className="search-icon" viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg">
               <circle cx="8.5" cy="8.5" r="5" stroke="#9ca3af" strokeWidth="1.6"/>
               <line x1="12.5" y1="12.5" x2="16.5" y2="16.5" stroke="#9ca3af" strokeWidth="1.6" strokeLinecap="round"/>
-            </svg>
+            </svg>}
             <input
               type="search"
               className="search-input"

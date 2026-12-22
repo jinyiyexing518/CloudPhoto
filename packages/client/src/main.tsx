@@ -39,7 +39,7 @@ const registerPwa = async () => {
   // Feature chunks and authorization-bound media are cached only after first use.
   const { registerSW } = await import("virtual:pwa-register");
   const notifyUpdate = () => void announcePwaUpdate(installWindow);
-  const updateSW = registerSW({
+  registerSW({
     immediate: true,
     onRegisteredSW(_, registration) {
       if (!registration) return;
@@ -56,8 +56,6 @@ const registerPwa = async () => {
       window.dispatchEvent(new Event(PWA_OFFLINE_READY_EVENT));
     },
   });
-
-  installWindow.__CF_UPDATE_SW__ = updateSW;
 };
 
 const schedulePwaRegistration = () => {
