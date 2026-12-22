@@ -1308,6 +1308,14 @@ test("batch selection keeps cards, covers and visible action icons in place acro
   `);
   const active = '[role="tabpanel"]:not([hidden])';
   const click = selector => page.evaluate(`document.querySelector('${active} ${selector}').click()`);
+  const tapFooter = async () => {
+    const point = await page.evaluate(`(() => {
+      const r = document.querySelector('${active} .delete-btn').getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    })()`);
+    await page.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [point] });
+    await page.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  };
   const measure = () => page.evaluate(`(() => {
     const panel = document.querySelector('${active}');
     const bounds = el => {
@@ -1342,6 +1350,7 @@ test("batch selection keeps cards, covers and visible action icons in place acro
       await waitFor(async () => (await measure()).length >= 2);
       for (const width of [390, 320, 1024]) {
         await setViewport(page, width, 900, width < 600);
+        await page.send("Emulation.setTouchEmulationEnabled", { enabled: width < 600 });
         await page.evaluate("window.scrollTo(0, 0)");
         const before = await measure();
         const toolbar = ".gallery-batch-toolbar .batch-select-btn";
@@ -1374,6 +1383,13 @@ test("batch selection keeps cards, covers and visible action icons in place acro
             && badge?.top >= cover.top && badge.right <= cover.right && badge.left > cover.left + cover.width / 2
             && document.documentElement.scrollWidth <= innerWidth;
         })()`), true, `${label}: the footer selects, never runs a single-photo action`);
+        if (width < 600) {
+          await tapFooter();
+          await waitFor(() => page.evaluate(`!document.querySelector('${active} .photo-card-primary[aria-pressed=true]')`));
+          await page.evaluate('document.getAnimations().filter(a => a.effect.getTiming().iterations === 1).forEach(a => a.finish())');
+          assert.deepEqual(await measure(), before, `${label}: tapping the footer must not shift a photo`);
+          assert.equal(await page.evaluate('!!document.querySelector(".confirm-dialog, .modal-overlay")'), false);
+        }
         await click(toolbar);
         await waitFor(() => page.evaluate(`!!document.querySelector('${active} .photo-card .delete-btn:enabled')`));
         assert.deepEqual(await measure(), before, `${label}: leaving selection must preserve each card`);
