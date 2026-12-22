@@ -5,7 +5,6 @@ import {
   updatePhotoSubject,
   renamePhoto as apiRenamePhoto,
   downloadPhotoApi,
-  preloadPhotoDownload,
   createPhotoShareLink,
   listMomentInsights,
   recordMomentViewApi,
@@ -15,7 +14,6 @@ import {
   updatePhotoTakenAt,
   updatePhotoGps,
   fetchMotionVideoBlob,
-  getViewerSrc,
 } from "../../services/photoApi";
 import { DEFAULT_PAGE_SIZE, GALLERY_EAGER_MEDIA_COUNT, SCROLL_SENTINEL_MARGIN } from "@cloudphoto/algorithm";
 import {
@@ -24,7 +22,9 @@ import {
   isRecentShareLinksContextCurrent,
 } from "../../services/share/shareLinksStore";
 import { reportLazyBoundaryFailure } from "../../pwa/deploymentRecovery";
-import EditIcon from "../shared/EditIcon";
+import PhotoIcon from "../shared/PhotoIcon";
+import { ViewerActions, ViewerImage } from "./PhotoViewer";
+import { getPhotoDisplayName } from "./photoCardAccessibility";
 import { copyText } from "../../services/share/clipboard";
 import {
   fallbackMediaSource,
@@ -48,7 +48,7 @@ import {
   getLocalCalendarDateKey,
 } from "../../utils/dateFormat";
 import PhotoTimeEditDialog from "../shared/PhotoTimeEditDialog";
-import LocationSearchPanel from "../shared/LocationSearchPanel";
+import LocationSearchPanel from "../shared/LazyLocationSearchPanel";
 import BatchOperationsBar from "../shared/BatchOperationsBar";
 import { usePhotoLocationAddress } from "./usePhotoLocationAddress";
 import { type VoiceTransferState } from "../../transfer/voiceTransferState";
@@ -367,7 +367,6 @@ function PhotoGallery({
   const [motionVideoLoading, setMotionVideoLoading] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [imageDimensions, setImageDimensions] = useState<{ w: number; h: number } | null>(null);
-  const [modalImageLoaded, setModalImageLoaded] = useState(false);
   // Progressive GIF loading in the viewer: show thumbnail immediately, upgrade to full GIF silently
   const [gifViewerSrc, setGifViewerSrc] = useState<string>("");
   const [showShortcutHelp, setShowShortcutHelp] = useState(false);
@@ -391,15 +390,6 @@ function PhotoGallery({
     if (!selectedPhoto) closeVideo();
   }, [closeVideo, selectedPhoto]);
 
-  useEffect(() => {
-    if (!selectedPhoto || selectedPhoto.contentType?.startsWith("video/")) return;
-    const filename = selectedPhoto.originalName
-      || (selectedPhoto.name.split("/").pop() ?? selectedPhoto.name).replace(/^\d+-/, "");
-    const timerId = window.setTimeout(() => {
-      void preloadPhotoDownload(selectedPhoto.name, filename).catch(() => undefined);
-    }, 250);
-    return () => window.clearTimeout(timerId);
-  }, [selectedPhoto?.name, selectedPhoto?.originalName]);
   const [sharing, setSharing] = useState(false);
   const [shareHours, setShareHours] = useState("24");
   const [showSharePanel, setShowSharePanel] = useState(false);
@@ -517,6 +507,7 @@ function PhotoGallery({
   const allSelected = selected.size > 0 && selected.size === photos.length;
   const exitSelectMode = () => { setSelectMode(false); setSelected(new Set()); };
   const selectedTotalSize = useMemo(() => {
+    if (!selected.size) return null;
     const bytes = photos.filter((p) => selected.has(p.name)).reduce((s, p) => s + (p.size ?? 0), 0);
     if (bytes === 0) return null;
     if (bytes >= 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
@@ -608,6 +599,16 @@ function PhotoGallery({
   }, [flatPhotos, focusPhotoName, visibleCount]);
 
   const visiblePhotos = useMemo(() => flatPhotos.slice(0, visibleCount), [flatPhotos, visibleCount]);
+  const groups = useMemo(() => {
+    if (momentsMode) return [];
+    const grouped = groupByDate(visiblePhotos, sortKey);
+    return reverseOrder ? grouped.reverse() : grouped;
+  }, [momentsMode, reverseOrder, sortKey, visiblePhotos]);
+  const eagerPhotoNames = useMemo(() => new Set(
+    groups.flatMap((group) => group.photos)
+      .slice(0, GALLERY_EAGER_MEDIA_COUNT)
+      .map((photo) => photo.name),
+  ), [groups]);
 
   useEffect(() => {
     if (!focusPhotoName || focusRequestKey === undefined) return;
@@ -627,6 +628,7 @@ function PhotoGallery({
   }, [focusPhotoName, focusRequestKey, visiblePhotos]);
 
   const memoryHighlights = useMemo(() => {
+    if (!showMemoryHighlights) return [];
     const now = new Date();
     const month = now.getMonth();
     const day = now.getDate();
@@ -638,10 +640,11 @@ function PhotoGallery({
         return d.getMonth() === month && d.getDate() === day && d.getFullYear() < now.getFullYear();
       })
       .slice(0, 8);
-  }, [flatPhotos]);
+  }, [flatPhotos, showMemoryHighlights]);
 
   const importantMoments = useMemo(() => {
-    const scored = [...flatPhotos].map((p) => {
+    if (!showImportantMoments) return [];
+    const scored = flatPhotos.map((p) => {
       const ts = new Date(p.createdAt ?? p.lastModified ?? 0).getTime();
       const recencyDays = Math.max(0, (Date.now() - ts) / (1000 * 60 * 60 * 24));
       const score = (p.favorite ? MOMENT_SCORE_FAVORITE_WEIGHT : 0)
@@ -650,7 +653,7 @@ function PhotoGallery({
       return { p, score };
     });
     return scored.sort((a, b) => b.score - a.score).map((x) => x.p).slice(0, 10);
-  }, [flatPhotos]);
+  }, [flatPhotos, showImportantMoments]);
 
   const getMomentScore = useCallback((photo: Photo): number => {
     const ts = new Date(photo.createdAt ?? photo.lastModified ?? 0).getTime();
@@ -725,6 +728,7 @@ function PhotoGallery({
   }, [flatPhotos, isCurrentMomentsContext, momentsMode, privateMomentsWorkspace]);
 
   const momentCards = useMemo(() => {
+    if (!momentsMode) return [];
     const filteredPhotos = flatPhotos.filter((photo) => {
       const insight = momentsInsightsMap[photo.name];
       const totalViews = insight?.totalViews ?? 0;
@@ -794,7 +798,7 @@ function PhotoGallery({
     });
 
     return ranked.slice(0, MOMENTS_MAX).map((item, index) => ({ ...item, rank: index + 1 }));
-  }, [flatPhotos, getMomentScore, momentsFilters, momentsInsightsMap, momentsShareViews, visibleCount]);
+  }, [flatPhotos, getMomentScore, momentsFilters, momentsInsightsMap, momentsMode, momentsShareViews]);
 
   // Report actual displayed moments count to parent (for tab badge)
   useEffect(() => {
@@ -869,7 +873,6 @@ function PhotoGallery({
     setMotionVideoUrl((prev) => { if (prev) URL.revokeObjectURL(prev); return null; });
     setMotionVideoLoading(false);
     setImageDimensions(null);
-    setModalImageLoaded(false);
     setGifViewerSrc("");
   }, [invalidateGpsSave, modalPhotos, openVideoPlaybackSession, trackMomentView]);
 
@@ -916,6 +919,28 @@ function PhotoGallery({
     setIsFullscreen(false);
   }, [invalidateGpsSave]);
 
+  const handleDownload = useCallback(async () => {
+    if (!selectedPhoto || downloading) return;
+    setDownloading(true);
+    try {
+      const filename = getPhotoDisplayName(selectedPhoto.name, selectedPhoto.originalName);
+      await downloadPhotoApi(selectedPhoto.name, filename);
+    } catch {
+      showToast("下载失败，请重试", "error");
+    } finally {
+      setDownloading(false);
+    }
+  }, [selectedPhoto, downloading, showToast]);
+
+  const handleModalFavoriteToggle = useCallback(async () => {
+    if (!selectedPhoto) return;
+    const { name, favorite } = selectedPhoto;
+    const next = !favorite;
+    if (await onToggleFavorite(name, next)) {
+      setSelectedPhoto(current => current?.name === name ? { ...current, favorite: next } : current);
+    }
+  }, [onToggleFavorite, selectedPhoto]);
+
   const onModalKeyDown = useCallback((event: KeyboardEvent) => {
       if (isModalShortcutTarget(event.target)) return;
       if (event.key === "ArrowLeft" && selectedIdx !== null && selectedIdx > 0) {
@@ -927,12 +952,7 @@ function PhotoGallery({
         navigateToPhoto(selectedIdx + 1);
       }
       if ((event.key === "f" || event.key === "F") && !event.ctrlKey && !event.metaKey) {
-        if (selectedPhoto) {
-          const next = !selectedPhoto.favorite;
-          void onToggleFavorite(selectedPhoto.name, next).then((ok) => {
-            if (ok) setSelectedPhoto((prev) => prev ? { ...prev, favorite: next } : prev);
-          });
-        }
+        void handleModalFavoriteToggle();
       }
       if (event.key === "Delete" && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
         if (selectedPhoto) {
@@ -944,14 +964,12 @@ function PhotoGallery({
         }
       }
       if ((event.key === "d" || event.key === "D") && !event.ctrlKey && !event.metaKey && selectedPhoto) {
-        const filename = selectedPhoto.originalName
-          || (selectedPhoto.name.split("/").pop() ?? selectedPhoto.name).replace(/^\d+-/, "");
-        void downloadPhotoApi(selectedPhoto.name, filename);
+        void handleDownload();
       }
       if (event.key === "?" || (event.key === "/" && event.shiftKey)) {
         setShowShortcutHelp((v) => !v);
       }
-  }, [closeViewer, modalPhotos.length, navigateToPhoto, onDelete, onToggleFavorite, selectedIdx, selectedPhoto]);
+  }, [closeViewer, handleDownload, handleModalFavoriteToggle, modalPhotos.length, navigateToPhoto, onDelete, selectedIdx, selectedPhoto]);
 
   useModalFocusBoundary({
     active: selectedPhoto !== null,
@@ -1008,31 +1026,9 @@ function PhotoGallery({
     return () => window.removeEventListener("keydown", handler);
   }, [batchMutationBusy, selectMode, selectedIdx, toggleSelectAll]);
 
-  // Dedupe set: avoid re-downloading the same URL when user navigates back-and-forth
-  const adjacentPreloadedRef = useRef(new Set<string>());
-
-  // Preload adjacent photos for faster navigation
-  useEffect(() => {
-    if (selectedIdx === null) return;
-    const toPreload = [selectedIdx - 1, selectedIdx + 1]
-      .filter((i) => i >= 0 && i < modalPhotos.length)
-      .map((i) => modalPhotos[i])
-      // Skip videos (streamed on demand) and animated files (GIF/WebP/motion photo)
-      // — animated files are shown thumbnail-first in the viewer so no benefit here,
-      // and the full file can be several MB we'd download before the user even navigates.
-      .filter((p) => p && !p.contentType?.startsWith("video/") && !p.isAnimated && p.contentType !== "image/gif");
-    toPreload.forEach((p) => {
-      const src = getViewerSrc(p);
-      if (adjacentPreloadedRef.current.has(src)) return; // already fetched this session
-      adjacentPreloadedRef.current.add(src);
-      void preloadImageWithFallback([src]).catch(() => {
-        adjacentPreloadedRef.current.delete(src);
-      });
-    });
-  }, [selectedIdx, modalPhotos]);
-
   const openModal = (photo: Photo) => {
     invalidateGpsSave();
+    setImageDimensions(null);
     const idx = modalPhotos.findIndex((p) => p.name === photo.name);
     trackMomentView(photo.name);
     setSelectedIdx(idx >= 0 ? idx : null);
@@ -1061,8 +1057,10 @@ function PhotoGallery({
     try {
       await updatePhotoSubject(selectedPhoto.name, subjectInput.trim(), userName);
       onSubjectUpdate(selectedPhoto.name, subjectInput.trim());
-      setSelectedPhoto({ ...selectedPhoto, subject: subjectInput.trim() });
+      setSelectedPhoto(current => current?.name === selectedPhoto.name ? { ...current, subject: subjectInput.trim() } : current);
       setEditingSubject(false);
+    } catch {
+      showToast("更新备注失败，请重试", "error");
     } finally {
       setSavingSubject(false);
     }
@@ -1077,8 +1075,10 @@ function PhotoGallery({
     try {
       await apiRenamePhoto(selectedPhoto.name, finalName, userName);
       onRenamePhoto(selectedPhoto.name, finalName);
-      setSelectedPhoto({ ...selectedPhoto, originalName: finalName });
+      setSelectedPhoto(current => current?.name === selectedPhoto.name ? { ...current, originalName: finalName } : current);
       setEditingName(false);
+    } catch {
+      showToast("重命名失败，请重试", "error");
     } finally {
       setSavingName(false);
     }
@@ -1095,7 +1095,7 @@ function PhotoGallery({
       const naive = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
       await updatePhotoTakenAt(selectedPhoto.name, naive, userName);
       onTakenAtUpdate?.(selectedPhoto.name, naive);
-      setSelectedPhoto({ ...selectedPhoto, takenAt: naive });
+      setSelectedPhoto(current => current?.name === selectedPhoto.name ? { ...current, takenAt: naive } : current);
       setEditingTakenAt(false);
     } catch {
       showToast("更新拍摄时间失败", "error");
@@ -1170,18 +1170,6 @@ function PhotoGallery({
     return true;
   };
 
-  const handleDownload = async () => {
-    if (!selectedPhoto) return;
-    setDownloading(true);
-    try {
-      const filename = selectedPhoto.originalName
-        || (selectedPhoto.name.split("/").pop() ?? selectedPhoto.name).replace(/^\d+-/, "");
-      await downloadPhotoApi(selectedPhoto.name, filename);
-    } finally {
-      setDownloading(false);
-    }
-  };
-
   const handleCopyImage = async () => {
     if (!selectedPhoto || selectedPhoto.contentType?.startsWith("video/")) return;
     if (!navigator.clipboard?.write) { showToast("当前浏览器不支持复制图片", "error"); return; }
@@ -1236,15 +1224,6 @@ function PhotoGallery({
       showToast(e instanceof Error ? `创建分享链接失败：${e.message}` : "创建分享链接失败", "error");
     } finally {
       setSharing(false);
-    }
-  };
-
-  const handleModalFavoriteToggle = async () => {
-    if (!selectedPhoto) return;
-    const next = !selectedPhoto.favorite;
-    const ok = await onToggleFavorite(selectedPhoto.name, next);
-    if (ok) {
-      setSelectedPhoto({ ...selectedPhoto, favorite: next });
     }
   };
 
@@ -1331,20 +1310,13 @@ function PhotoGallery({
   if (photos.length === 0) {
     return (
       <div className="empty-gallery">
-        <div className="empty-gallery-icon">{momentsMode ? "⭐" : "📷"}</div>
+        <div className="empty-gallery-icon"><PhotoIcon name={momentsMode ? "moments" : "image"} /></div>
         <p className="empty-gallery-title">{momentsMode ? "还没有可展示的重要片段" : "还没有照片"}</p>
         <p className="empty-gallery-sub">{momentsMode ? "先在时间线或文件夹中浏览、收藏并补充主题，系统会逐步沉淀出更有价值的重点照片。" : "切换到「文件夹」视图，选择文件夹后上传照片"}</p>
       </div>
     );
   }
 
-  const groups = groupByDate(visiblePhotos, sortKey);
-  if (reverseOrder) groups.reverse();
-  const eagerPhotoNames = new Set(
-    groups.flatMap((group) => group.photos)
-      .slice(0, GALLERY_EAGER_MEDIA_COUNT)
-      .map((photo) => photo.name),
-  );
   const hasMore = !momentsMode && visibleCount < flatPhotos.length;
   const selectedVideoPoster = selectedPhoto?.thumbnailUrl ?? selectedPhoto?.previewUrl;
   const selectedVideoRender = selectedPhoto
@@ -1382,6 +1354,12 @@ function PhotoGallery({
         onRequestDelete={() => setShowBatchConfirm(true)}
         onCancelDelete={() => setShowBatchConfirm(false)}
         onConfirmDelete={handleBatchDelete}
+        extraToolbarActions={!selectMode && groups.length > 0 && (
+          <span className="gallery-summary-bar">
+            {hasMore ? `已显示 ${visiblePhotos.length} / ${flatPhotos.length} 张` : `共 ${flatPhotos.length} 张照片`}
+            {groups.length > 1 && ` · ${groups.length} 个日期`}
+          </span>
+        )}
       />
 
       {!selectMode && showMemoryHighlights && memoryHighlights.length > 0 && (
@@ -1555,11 +1533,6 @@ function PhotoGallery({
         </section>
       ) : (
         <>
-          {groups.length > 0 && !selectMode && (
-            <div className="gallery-summary-bar">
-              共 <strong>{visiblePhotos.length}</strong> 张照片 · <strong>{groups.length}</strong> 个日期
-            </div>
-          )}
           {groups.map((group) => (
           <section key={group.key} className="date-group">
             <h2 className="date-group-label">
@@ -1638,46 +1611,6 @@ function PhotoGallery({
             tabIndex={-1}
             onClick={(e) => e.stopPropagation()}
           >
-            <button
-              ref={viewerCloseButtonRef}
-              type="button"
-              className="modal-close"
-              onClick={closeViewer}
-              aria-label="关闭照片详情"
-            >
-              ✕
-            </button>
-            <button
-              type="button"
-              className="modal-fullscreen-btn"
-              onClick={() => setIsFullscreen((v) => !v)}
-              aria-label={isFullscreen ? "退出全屏" : "进入全屏"}
-              aria-pressed={isFullscreen}
-              title={isFullscreen ? "退出全屏" : "全屏"}
-            >
-              {isFullscreen ? "✕✕" : "⛶"}
-            </button>
-            {selectedIdx !== null && (
-              <span className="modal-nav-counter">{selectedIdx + 1} / {modalPhotos.length}</span>
-            )}
-            {selectedIdx !== null && selectedIdx > 0 && (
-              <button
-                type="button"
-                className="modal-nav modal-nav--prev"
-                onClick={() => navigateToPhoto(selectedIdx - 1)}
-                aria-label={`上一张：${modalPhotos[selectedIdx - 1]?.originalName || (modalPhotos[selectedIdx - 1]?.name.split("/").pop() ?? "").replace(/^\d+-/, "")}`}
-                title={`上一张：${modalPhotos[selectedIdx - 1]?.originalName || (modalPhotos[selectedIdx - 1]?.name.split("/").pop() ?? "").replace(/^\d+-/, "")} (←)`}
-              >‹</button>
-            )}
-            {selectedIdx !== null && selectedIdx < modalPhotos.length - 1 && (
-              <button
-                type="button"
-                className="modal-nav modal-nav--next"
-                onClick={() => navigateToPhoto(selectedIdx + 1)}
-                aria-label={`下一张：${modalPhotos[selectedIdx + 1]?.originalName || (modalPhotos[selectedIdx + 1]?.name.split("/").pop() ?? "").replace(/^\d+-/, "")}`}
-                title={`下一张：${modalPhotos[selectedIdx + 1]?.originalName || (modalPhotos[selectedIdx + 1]?.name.split("/").pop() ?? "").replace(/^\d+-/, "")} (→)`}
-              >›</button>
-            )}
             <div className="modal-image-pane"
               onTouchStart={(e) => { touchStartX.current = e.touches[0].clientX; }}
               onTouchEnd={(e) => {
@@ -1689,6 +1622,36 @@ function PhotoGallery({
                 if (dx > 0 && selectedIdx > 0) navigateToPhoto(selectedIdx - 1);
               }}
             >
+              <button ref={viewerCloseButtonRef} type="button" className="modal-close" onClick={closeViewer}
+                aria-label="关闭照片详情" title="关闭 (Esc)">
+                <PhotoIcon name="close" />
+              </button>
+              <button type="button" className="modal-fullscreen-btn" onClick={() => setIsFullscreen((v) => !v)}
+                aria-label={isFullscreen ? "退出全屏" : "进入全屏"} aria-pressed={isFullscreen}
+                title={isFullscreen ? "退出全屏" : "全屏"}>
+                <PhotoIcon name={isFullscreen ? "collapse" : "expand"} />
+              </button>
+              {selectedIdx !== null && (
+                <span className="modal-nav-counter">{selectedIdx + 1} / {modalPhotos.length}</span>
+              )}
+              {selectedIdx !== null && selectedIdx > 0 && modalPhotos[selectedIdx - 1] && (
+                <button
+                  type="button"
+                  className="modal-nav modal-nav--prev"
+                  onClick={() => navigateToPhoto(selectedIdx - 1)}
+                  aria-label={`上一张：${getPhotoDisplayName(modalPhotos[selectedIdx - 1].name, modalPhotos[selectedIdx - 1].originalName)}`}
+                  title="上一张 (←)"
+                ><PhotoIcon name="previous" /></button>
+              )}
+              {selectedIdx !== null && selectedIdx < modalPhotos.length - 1 && (
+                <button
+                  type="button"
+                  className="modal-nav modal-nav--next"
+                  onClick={() => navigateToPhoto(selectedIdx + 1)}
+                  aria-label={`下一张：${getPhotoDisplayName(modalPhotos[selectedIdx + 1].name, modalPhotos[selectedIdx + 1].originalName)}`}
+                  title="下一张 (→)"
+                ><PhotoIcon name="next" /></button>
+              )}
               {selectedPhoto.contentType?.startsWith("video/") ? (
                 <div className="modal-video-wrap">
                   {selectedVideoRender && <video
@@ -1792,43 +1755,8 @@ function PhotoGallery({
                   </span>
                 </>
               ) : (
-                <>
-                  {/* A cached derivative stays visible while the 2048px preview loads. */}
-                  {!modalImageLoaded && (selectedPhoto.thumbnailUrl ?? selectedPhoto.previewUrl) && (
-                    <img
-                      src={getPreferredMediaUrl(selectedPhoto.thumbnailUrl ?? selectedPhoto.previewUrl!)}
-                      alt=""
-                      aria-hidden="true"
-                      className="modal-image modal-image--placeholder"
-                      onError={(event) => {
-                        fallbackMediaSource(event.currentTarget, [selectedPhoto.thumbnailUrl, selectedPhoto.previewUrl]);
-                      }}
-                    />
-                  )}
-                  {/* Spinner only when there is no thumbnail to show */}
-                  {!modalImageLoaded && !selectedPhoto.thumbnailUrl && !selectedPhoto.previewUrl && <div className="modal-image-spinner" />}
-                  <img
-                    src={getViewerSrc(selectedPhoto)}
-                    fetchPriority="high"
-                    alt={selectedPhoto.name}
-                    className={`modal-image${modalImageLoaded ? " modal-image--fadein" : " modal-image--loading"}`}
-                    onClick={() => setShowOriginalPreview(true)}
-                    title="点击预览原图"
-                    onLoad={(e) => {
-                      const img = e.currentTarget;
-                      setImageDimensions({ w: img.naturalWidth, h: img.naturalHeight });
-                      setModalImageLoaded(true);
-                    }}
-                    onError={(event) => {
-                      fallbackMediaSource(event.currentTarget, [
-                        getViewerSrc(selectedPhoto),
-                        selectedPhoto.previewUrl,
-                        selectedPhoto.thumbnailUrl,
-                        selectedPhoto.url,
-                      ]);
-                    }}
-                  />
-                </>
+                <ViewerImage key={selectedPhoto.name} photo={selectedPhoto}
+                  onPreview={() => setShowOriginalPreview(true)} onDimensions={setImageDimensions} />
               )}
               {modalPhotos.length > 1 && (
                 <div className="modal-nav-hint">← → 切换 · Esc 关闭</div>
@@ -1837,10 +1765,11 @@ function PhotoGallery({
             <div className="modal-info">
               <div className="modal-info-row">
                 {editingName ? (
-                  <span className="modal-subject-cell" style={{ flex: 1 }}>
+                  <span className="modal-subject-cell">
                     <input
                       autoFocus
                       className="modal-subject-input"
+                      aria-label="照片名称"
                       value={nameInput}
                       onChange={(e) => setNameInput(e.target.value)}
                       onKeyDown={(e) => {
@@ -1859,13 +1788,10 @@ function PhotoGallery({
                   </span>
                 ) : (
                   <span className="modal-filename">
-                    <span
-                      className="modal-filename-text"
-                      title={selectedPhoto.originalName || (() => { const b = selectedPhoto.name.split("/").pop() ?? selectedPhoto.name; return b.replace(/^\d+-/, ""); })()}
-                    >
-                      {selectedPhoto.originalName || (() => { const b = selectedPhoto.name.split("/").pop() ?? selectedPhoto.name; return b.replace(/^\d+-/, ""); })()}
+                    <span className="modal-filename-text" title={getPhotoDisplayName(selectedPhoto.name, selectedPhoto.originalName)}>
+                      {getPhotoDisplayName(selectedPhoto.name, selectedPhoto.originalName)}
                     </span>
-                    <button className="modal-rename-btn" title="重命名" onClick={() => setEditingName(true)}><EditIcon /> 重命名</button>
+                    <button className="modal-rename-btn" title="重命名" onClick={() => setEditingName(true)}><PhotoIcon name="edit" />重命名</button>
                   </span>
                 )}
                 <span className="modal-size">{formatSize(selectedPhoto.size)}{imageDimensions ? ` · ${imageDimensions.w}×${imageDimensions.h}` : ""}</span>
@@ -1876,61 +1802,23 @@ function PhotoGallery({
                 )}
               </div>
 
-              <div className="modal-action-strip">
-                <button
-                  className="modal-action-btn"
-                  onClick={() => void handleDownload()}
-                  disabled={downloading}
-                >
-                  {downloading ? "⏳" : "⬇"} 下载{selectedPhoto.size ? ` (${formatSize(selectedPhoto.size)})` : ""}
-                </button>
-                {!selectedPhoto.contentType?.startsWith("video/") && (
-                  <button
-                    className="modal-action-btn"
-                    onClick={() => void handleCopyImage()}
-                    disabled={copyingImage}
-                    title="复制图片到剪贴板"
-                  >
-                    {copyingImage ? "⏳" : "📋"} 复制
-                  </button>
-                )}
-                <button
-                  className={`modal-action-btn${selectedPhoto.favorite ? " modal-action-btn--active" : ""}`}
-                  onClick={() => void handleModalFavoriteToggle()}
-                >
-                  {selectedPhoto.favorite ? "❤" : "♡"} 收藏
-                </button>
-                <button
-                  className={`modal-action-btn${showSharePanel ? " modal-action-btn--active" : ""}`}
-                  onClick={() => setShowSharePanel((v) => !v)}
-                >
-                  🔗 分享
-                </button>
-                {onMovePhoto && (
-                  <button
-                    className={`modal-action-btn${showMoveInput ? " modal-action-btn--active" : ""}`}
-                    onClick={() => setShowMoveInput((v) => !v)}
-                  >
-                    📁 移动
-                  </button>
-                )}
-                {!selectedPhoto.contentType?.startsWith("video/") && !selectedPhoto.isAnimated && selectedPhoto.contentType !== "image/gif" && (
-                  <button
-                    className="modal-action-btn"
-                    onClick={() => setShowOriginalPreview(true)}
-                  >
-                    🔍 预览
-                  </button>
-                )}
-                <button
-                  className={`modal-action-btn${showVoicePanel ? " modal-action-btn--active" : ""}${voiceState === "recording" ? " modal-action-btn--recording" : ""}`}
-                  onClick={() => setShowVoicePanel((v) => !v)}
-                  disabled={voiceState === "uploading"}
-                >
-                  {voiceState === "recording" ? "🔴 录音中" : selectedPhoto.voiceMemoUrl ? "🎤 备注✓" : "🎤 语音"}
-                </button>
-                <button className="modal-action-btn modal-action-btn--danger" onClick={handleModalDelete}>🗑 删除</button>
-              </div>
+              <ViewerActions
+                photo={selectedPhoto}
+                downloading={downloading}
+                copying={copyingImage}
+                shareOpen={showSharePanel}
+                moveOpen={showMoveInput}
+                voiceOpen={showVoicePanel}
+                voiceState={voiceState}
+                onDownload={handleDownload}
+                onCopy={handleCopyImage}
+                onFavorite={handleModalFavoriteToggle}
+                onShare={() => setShowSharePanel((v) => !v)}
+                onMove={onMovePhoto ? () => setShowMoveInput((v) => !v) : undefined}
+                onPreview={() => setShowOriginalPreview(true)}
+                onVoice={() => setShowVoicePanel((v) => !v)}
+                onDelete={handleModalDelete}
+              />
 
               {showSharePanel && (
                 <div className="modal-panel-box">
@@ -2026,8 +1914,8 @@ function PhotoGallery({
                     </>
                   ) : (
                     <>
-                      <span>{selectedPhoto.subject || <em className="modal-empty">None</em>}</span>
-                      <button type="button" className="modal-edit-btn" onClick={() => setEditingSubject(true)} aria-label="编辑备注"><EditIcon /></button>
+                      <span>{selectedPhoto.subject || <em className="modal-empty">未填写</em>}</span>
+                      <button type="button" className="modal-edit-btn" onClick={() => setEditingSubject(true)} aria-label="编辑备注"><PhotoIcon name="edit" /></button>
                     </>
                   )}
                 </span>
@@ -2068,7 +1956,7 @@ function PhotoGallery({
                     <span className="modal-detail-label">拍摄时间</span>
                     <span className="modal-detail-value modal-subject-cell">
                       <span>{selectedPhoto.takenAt ? formatDate(selectedPhoto.takenAt) : <em className="modal-empty">未记录</em>}</span>
-                      <button type="button" className="modal-edit-btn" onClick={() => setEditingTakenAt(true)} aria-label="修改拍摄时间"><EditIcon /></button>
+                      <button type="button" className="modal-edit-btn" onClick={() => setEditingTakenAt(true)} aria-label="修改拍摄时间"><PhotoIcon name="edit" /></button>
                     </span>
                     {editingTakenAt && (
                       <PhotoTimeEditDialog
@@ -2104,7 +1992,7 @@ function PhotoGallery({
                       <>
                         <span className="modal-detail-label">位置</span>
                         <span className="modal-detail-value" style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-                          <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                          <span className="modal-location-controls">
                             <span>
                               {geoLoading
                                 ? "正在定位..."
@@ -2119,7 +2007,7 @@ function PhotoGallery({
                               className="modal-edit-btn"
                               aria-label="在 Google 地图中查看"
                               title="在 Google 地图中查看"
-                            >🗺</a>
+                            ><PhotoIcon name="map" /></a>
                             <button
                               ref={gpsEditButtonRef}
                               type="button"
@@ -2127,7 +2015,7 @@ function PhotoGallery({
                               aria-label={editingGps ? "关闭位置搜索" : "修改位置"}
                               title={editingGps ? "关闭位置搜索" : "修改位置"}
                               onClick={() => setEditingGps((v) => !v)}
-                            >{editingGps ? "✕" : <EditIcon />}</button>
+                            ><PhotoIcon name={editingGps ? "close" : "edit"} /></button>
                           </span>
                           {editingGps && (
                             <LocationSearchPanel
@@ -2145,7 +2033,7 @@ function PhotoGallery({
                       <>
                         <span className="modal-detail-label">位置</span>
                         <span className="modal-detail-value" style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-                          <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                          <span className="modal-location-controls">
                             <em className="modal-empty">未记录</em>
                             <button
                               ref={gpsEditButtonRef}

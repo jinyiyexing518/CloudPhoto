@@ -1,8 +1,12 @@
-import { ReactNode, useCallback, useEffect, useLayoutEffect, useRef } from "react";
+import { lazy, ReactNode, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import FilterBar, { FilterState, GridSize } from "../gallery/FilterBar";
+import type { FilterState, GridSize } from "../gallery/filterState";
+import { reportLazyBoundaryFailure } from "../../pwa/deploymentRecovery";
+import ErrorBoundary from "../shared/ErrorBoundary";
 import { isModalShortcutTarget } from "../shared/modalFocus";
 import { useModalFocusBoundary } from "../shared/useModalFocusBoundary";
+
+const FilterBar = lazy(() => import("../gallery/FilterBar"));
 
 interface MomentsStats {
   total: number;
@@ -96,6 +100,11 @@ export default function WorkspaceSidebar({
   const layerRef = useRef<HTMLDivElement>(null);
   const sidebarRef = useRef<HTMLElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
+  const [filtersMounted, setFiltersMounted] = useState(false);
+
+  useEffect(() => {
+    if (isOpen && activeTab === "timeline") setFiltersMounted(true);
+  }, [activeTab, isOpen]);
 
   const requestClose = useCallback(() => {
     onClose();
@@ -172,18 +181,24 @@ export default function WorkspaceSidebar({
             {activeTab === "timeline" ? (
               <>
                 <SidebarSection title="时间线筛选" subtitle="筛选、统计和整理动作都收进这里，主区专注看照片。">
-                  <FilterBar
-                    filters={filters}
-                    onChange={onFiltersChange}
-                    uploaders={uploaders}
-                    subjects={subjects}
-                    total={totalPhotos}
-                    filtered={filteredPhotos}
-                    gridSize={gridSize}
-                    onGridSizeChange={onGridSizeChange}
-                    variant="sidebar"
-                    resetVersion={filterResetVersion}
-                  />
+                  {(isOpen || filtersMounted) && (
+                    <ErrorBoundary label="时间线筛选" recovery onError={reportLazyBoundaryFailure}>
+                      <Suspense fallback={<span role="status">正在加载筛选工具…</span>}>
+                        <FilterBar
+                          filters={filters}
+                          onChange={onFiltersChange}
+                          uploaders={uploaders}
+                          subjects={subjects}
+                          total={totalPhotos}
+                          filtered={filteredPhotos}
+                          gridSize={gridSize}
+                          onGridSizeChange={onGridSizeChange}
+                          variant="sidebar"
+                          resetVersion={filterResetVersion}
+                        />
+                      </Suspense>
+                    </ErrorBoundary>
+                  )}
                 </SidebarSection>
 
                 <SidebarSection title="快捷整理" subtitle="点击后会直接定位到需要你处理的照片。">

@@ -6,6 +6,7 @@ import {
   requestDeploymentRefresh,
 } from "../../pwa/deploymentRecovery";
 import { renderErrorFallback } from "../shared/ErrorBoundary";
+import PhotoIcon from "../shared/PhotoIcon";
 import { focusMenuItem, handleMenuKeyDown } from "../shared/menuKeyboard";
 import { useModalFocusBoundary } from "../shared/useModalFocusBoundary";
 
@@ -216,7 +217,8 @@ export default function GroupSwitcher({
           aria-expanded={open}
           aria-controls={GROUP_SWITCHER_MENU_ID}
         >
-          {currentGroupId ? "👥" : "🏠"} <span className="group-switcher-label">{currentLabel}</span>
+          <PhotoIcon name={currentGroupId ? "group" : "home"} />
+          <span className="group-switcher-label">{currentLabel}</span>
           <span className="group-switcher-chevron" aria-hidden="true">▾</span>
         </button>
 
@@ -247,7 +249,7 @@ export default function GroupSwitcher({
                 if (!select("")) event.currentTarget.focus();
               }}
             >
-              🏠 个人空间
+              <PhotoIcon name="home" /> 个人空间
             </button>
 
             {groups.length > 0 && <div className="group-dropdown-divider" role="separator" />}
@@ -282,7 +284,7 @@ export default function GroupSwitcher({
                     if (!select(g.id)) event.currentTarget.focus();
                   }}
                 >
-                  <span className="group-dropdown-name">👥 {g.name}</span>
+                  <span className="group-dropdown-name"><PhotoIcon name="group" /> {g.name}</span>
                   {g.myRole === "admin" && <span className="group-role-tag">管理员</span>}
                 </button>
                 {g.myRole === "admin" && (

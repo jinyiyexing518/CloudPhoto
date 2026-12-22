@@ -221,6 +221,24 @@ export function getPreferredMediaUrl(url: string): string {
   return mediaUrlForRoute(url, preferredRoute);
 }
 
+// Keep signed query strings intact and use the same browser cache key across surfaces.
+export function withCoverRequestState(
+  source: string,
+  retryKey = 0,
+  coverDerivative = true,
+): string {
+  if (source.startsWith("blob:") || source.startsWith("data:")) return source;
+  const requestState = [
+    ...(coverDerivative ? ["cf_cover=1"] : []),
+    ...(retryKey > 0 ? [`cf_cover_retry=${retryKey}`] : []),
+  ];
+  if (requestState.length === 0) return source;
+  const hashIndex = source.indexOf("#");
+  const base = hashIndex >= 0 ? source.slice(0, hashIndex) : source;
+  const hash = hashIndex >= 0 ? source.slice(hashIndex) : "";
+  return `${base}${base.includes("?") ? "&" : "?"}${requestState.join("&")}${hash}`;
+}
+
 export function routeMediaUrls(media: MediaUrlFields): MediaUrlFields {
   return {
     url: getPreferredMediaUrl(media.url),

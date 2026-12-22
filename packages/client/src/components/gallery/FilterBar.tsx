@@ -1,37 +1,11 @@
 
 import { useState, useLayoutEffect, useRef } from "react";
+import { countActiveFilters, emptyFilter, type FilterState, type GridSize } from "./filterState";
+import PhotoIcon from "../shared/PhotoIcon";
 import {
   createFilterNameDebouncer,
   type FilterNameDebouncer,
 } from "./filterNameDebounce";
-
-export interface FilterState {
-  name: string;
-  subject: string;
-  uploader: string;
-  dateFrom: string;
-  dateTo: string;
-  favoriteOnly: boolean;
-  missingSubjectOnly: boolean;
-  uncategorizedOnly: boolean;
-  noGpsOnly: boolean;
-  folder: string;
-}
-
-export const emptyFilter: FilterState = {
-  name: "",
-  subject: "",
-  uploader: "",
-  dateFrom: "",
-  dateTo: "",
-  favoriteOnly: false,
-  missingSubjectOnly: false,
-  uncategorizedOnly: false,
-  noGpsOnly: false,
-  folder: "",
-};
-
-export type GridSize = "sm" | "md" | "lg";
 
 interface Props {
   filters: FilterState;
@@ -107,7 +81,7 @@ export default function FilterBar({
     onChangeRef.current(emptyFilter);
   };
 
-  const hasAny = filters.name || filters.subject || filters.uploader || filters.dateFrom || filters.dateTo || filters.favoriteOnly || filters.missingSubjectOnly || filters.uncategorizedOnly || filters.noGpsOnly || filters.folder;
+  const hasAny = countActiveFilters(filters) > 0;
 
   // Active filter chips (all except name which has inline clear)
   const activeChips: { label: string; key: keyof FilterState }[] = [];
@@ -119,7 +93,7 @@ export default function FilterBar({
   if (filters.missingSubjectOnly) activeChips.push({ label: "缺少主题", key: "missingSubjectOnly" });
   if (filters.uncategorizedOnly) activeChips.push({ label: "未分类", key: "uncategorizedOnly" });
   if (filters.noGpsOnly) activeChips.push({ label: "无GPS", key: "noGpsOnly" });
-  if (filters.folder) activeChips.push({ label: `📁 ${filters.folder}`, key: "folder" });
+  if (filters.folder) activeChips.push({ label: `文件夹: ${filters.folder}`, key: "folder" });
 
   return (
     <div className={`filter-bar filter-bar--${variant}${variant === "sidebar" ? " auth-native-control-scope" : ""}`}>
@@ -154,33 +128,37 @@ export default function FilterBar({
           <button
             className={`filter-toggle-btn${filters.favoriteOnly ? " active" : ""}`}
             onClick={() => set("favoriteOnly", !filters.favoriteOnly)}
+            aria-pressed={filters.favoriteOnly}
             type="button"
           >
-            ★ 仅收藏
+            <PhotoIcon name="favorite" filled={filters.favoriteOnly} />仅收藏
           </button>
 
           <button
             className={`filter-toggle-btn${filters.missingSubjectOnly ? " active" : ""}`}
             onClick={() => set("missingSubjectOnly", !filters.missingSubjectOnly)}
+            aria-pressed={filters.missingSubjectOnly}
             type="button"
           >
-            🏷 无主题
+            无主题
           </button>
 
           <button
             className={`filter-toggle-btn${filters.uncategorizedOnly ? " active" : ""}`}
             onClick={() => set("uncategorizedOnly", !filters.uncategorizedOnly)}
+            aria-pressed={filters.uncategorizedOnly}
             type="button"
           >
-            📂 未分类
+            未分类
           </button>
 
           <button
             className={`filter-toggle-btn${filters.noGpsOnly ? " active" : ""}`}
             onClick={() => set("noGpsOnly", !filters.noGpsOnly)}
+            aria-pressed={filters.noGpsOnly}
             type="button"
           >
-            📍 无GPS
+            无位置
           </button>
 
           {hasAny && (
@@ -216,7 +194,7 @@ export default function FilterBar({
               <button
                 type="button"
                 className="filter-chip-remove"
-                onClick={() => set(chip.key, chip.key === "favoriteOnly" ? false : "")}
+                onClick={() => set(chip.key, emptyFilter[chip.key])}
                 aria-label={`移除${chip.label}筛选`}
               >✕</button>
             </span>

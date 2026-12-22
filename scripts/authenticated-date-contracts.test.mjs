@@ -123,6 +123,7 @@ test("one zh-CN helper is stable under an English default locale and handles inv
     const locales = [];
     Intl.DateTimeFormat = class extends OriginalDateTimeFormat {
       constructor(locale, options) {
+        if (locale) locales.push(locale);
         super(locale ?? "en-US", options);
       }
     };
@@ -138,6 +139,7 @@ test("one zh-CN helper is stable under an English default locale and handles inv
       formatPhotoMonthDay,
     } = await import(${JSON.stringify(helperUrl + "?locale-contract")});
     const sample = new Date(2026, 7, 10, 12, 34, 0);
+    for (let i = 0; i < 100; i++) formatPhotoDate(new Date(2026, 0, i + 1));
     console.log(JSON.stringify({
       defaultLocale: new Intl.DateTimeFormat().resolvedOptions().locale,
       longDate: formatPhotoLongDate(sample),
@@ -178,6 +180,7 @@ test("one zh-CN helper is stable under an English default locale and handles inv
   assert.match(read("packages/client/src/utils/dateFormat.ts"), /PHOTO_LOCALE = "zh-CN"/);
   assert(output.locales.length > 0);
   assert(output.locales.every((locale) => locale === "zh-CN"));
+  assert(output.locales.length <= 5, "the same preset must reuse a formatter across photos");
 });
 
 test("timeline, cards, and folder viewer share formatter presets", () => {

@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { lazy, Suspense, useMemo, useState } from "react";
 import { Photo } from "../../services/photoApi";
-import MediaThumb from "../shared/MediaThumb";
+
+const MediaThumb = lazy(() => import("../shared/MediaThumb"));
 
 interface Props {
   photos: Photo[];
@@ -20,13 +21,13 @@ export default function OnThisDayCard({ photos, onJumpToPhoto }: Props) {
   const todayMD = `${mm}-${dd}`;
   const todayYear = today.getFullYear();
 
-  const matched = photos.filter((p) => {
+  const matched = useMemo(() => photos.filter((p) => {
     const d = photoDate(p);
     if (!d || d.length < 10) return false;
     const pYear = parseInt(d.slice(0, 4), 10);
     const pMD = d.slice(5, 10);
     return pMD === todayMD && pYear < todayYear;
-  });
+  }), [photos, todayMD, todayYear]);
 
   if (matched.length === 0) return null;
 
@@ -61,15 +62,17 @@ export default function OnThisDayCard({ photos, onJumpToPhoto }: Props) {
               onClick={() => onJumpToPhoto?.(p.name)}
               title={`${yrsAgo} 年前 · ${p.originalName ?? p.name}`}
             >
-              <MediaThumb
-                blobName={p.name}
-                url={p.url}
-                thumbnailUrl={p.thumbnailUrl}
-                previewUrl={p.previewUrl}
-                alt={p.originalName ?? "照片"}
-                contentType={p.contentType}
-                loading="lazy"
-              />
+              <Suspense fallback={<span className="photo-skeleton" aria-hidden="true" />}>
+                <MediaThumb
+                  blobName={p.name}
+                  url={p.url}
+                  thumbnailUrl={p.thumbnailUrl}
+                  previewUrl={p.previewUrl}
+                  alt={p.originalName ?? "照片"}
+                  contentType={p.contentType}
+                  loading="lazy"
+                />
+              </Suspense>
               <span className="otd-thumb-label">{yrsAgo}年前</span>
             </button>
           );

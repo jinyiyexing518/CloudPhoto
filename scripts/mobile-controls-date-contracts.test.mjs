@@ -189,8 +189,8 @@ test("photo actions and avatar expose non-overlapping 44px hitboxes", () => {
     assert(px(declaration(block, "min-height")) >= 44, `${selector} height`);
   }
 
-  const info = cssBlock(".photo-info");
-  const gap = px(declaration(info, "gap"));
+  const controls = cssBlock(".photo-card-controls");
+  const gap = px(declaration(controls, "gap"));
   assert(gap >= 4);
   const hitboxes = [0, 1, 2].map((index) => ({
     left: index * (44 + gap),
@@ -200,11 +200,12 @@ test("photo actions and avatar expose non-overlapping 44px hitboxes", () => {
     assert(hitboxes[index - 1].right <= hitboxes[index].left);
   }
 
-  const compact = mediaBlock(480);
-  const compactInfo = cssBlock(".photo-info", compact);
-  assert.equal(declaration(compactInfo, "flex-wrap"), "wrap");
-  assert.equal(declaration(compactInfo, "gap"), "0");
-  assert.equal(declaration(compactInfo, "padding"), "8px 2px");
+  const compact = mediaBlock(680);
+  const compactControls = cssBlock(".photo-card-controls", compact);
+  assert.equal(declaration(controls, "flex-wrap"), "wrap");
+  assert.equal(declaration(compactControls, "gap"), "0");
+  assert.equal(declaration(compactControls, "padding"), "0");
+  assert.equal(declaration(cssBlock(".folder-section-grid", compact), "padding"), "10px 0");
 
   const zoomSection = mediaBlock(319);
   assert.equal(
@@ -222,20 +223,9 @@ test("photo actions and avatar expose non-overlapping 44px hitboxes", () => {
     for (const zoom of [1, 2]) {
       const viewport = physicalWidth / zoom;
       const columns = viewport <= 319 ? 1 : 2;
-      const timelineCardWidth = (viewport - 24 - ((columns - 1) * 10)) / columns;
-      const folderCardWidth = (
-        viewport - 24 - 20 - ((columns - 1) * 10)
-      ) / columns;
-      for (const [gallery, cardWidth] of [
-        ["Timeline", timelineCardWidth],
-        ["Folder", folderCardWidth],
-      ]) {
-        const controlsContentWidth = cardWidth - 12;
-        assert(
-          controlsContentWidth >= 44,
-          `${physicalWidth}px ${gallery} at ${zoom * 100}% must fit each wrapping touch target`,
-        );
-      }
+      const cardWidth = (viewport - 24 - ((columns - 1) * 10)) / columns;
+      assert(cardWidth >= 3 * 44,
+        `${physicalWidth}px at ${zoom * 100}% must fit move, favorite and delete on one row`);
     }
   }
 });

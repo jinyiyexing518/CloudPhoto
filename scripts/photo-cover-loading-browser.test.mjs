@@ -292,6 +292,8 @@ async function createFixtureServer({
   coverRepairDelayMs = 0,
   photoContentType = "image/jpeg",
   photoCount = PHOTO_COUNT,
+  firstPhotoMetadata,
+  metadataGate,
   stalePrecacheHtml = false,
 } = {}) {
   let mediaMode = initialMediaMode;
@@ -300,6 +302,9 @@ async function createFixtureServer({
   const stalledMediaResponses = new Set();
   const stats = {
     apiPhotos: 0,
+    shareLists: 0,
+    downloadTickets: 0,
+    metadataWrites: 0,
     staleIndexHits: 0,
     coverRepairs: [],
     activeCoverRepairs: 0,
@@ -526,12 +531,25 @@ async function createFixtureServer({
       stats.apiPhotos += 1;
       const user = userForToken(request.headers.authorization);
       if (photoListDelayMs > 0) await sleep(photoListDelayMs);
+      const photos = user ? photosFor(user.id, includeDerivatives, photoContentType).slice(0, photoCount) : [];
+      if (photos.length && firstPhotoMetadata) Object.assign(photos[0], firstPhotoMetadata);
       response.writeHead(user ? 200 : 401, { "content-type": "application/json" });
-      response.end(JSON.stringify(
-        user
-          ? photosFor(user.id, includeDerivatives, photoContentType).slice(0, photoCount)
-          : { error: "Unauthorized" },
-      ));
+      response.end(JSON.stringify(user ? photos : { error: "Unauthorized" }));
+      return;
+    }
+    if (url.pathname === "/api/photos/metadata" && request.method === "PATCH") {
+      stats.metadataWrites++;
+      request.resume();
+      if (metadataGate) await metadataGate;
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ success: true }));
+      return;
+    }
+    if (url.pathname === "/api/photos/share/links") stats.shareLists += 1;
+    if (url.pathname === "/api/photos/download") {
+      stats.downloadTickets += 1;
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ url: "/media/download.jpg", filename: url.searchParams.get("filename") }));
       return;
     }
     if (url.pathname === "/api/photos/repair-cover") {
@@ -845,12 +863,111 @@ test("app-shell precache rejects stale HTML and recovers from an old poisoned ca
   }
 });
 
+test("a restored folder root loads no hidden timeline, covers or share stats", async () => {
+  const executable = await findBrowser();
+  assert.ok(executable, "Chromium is required to verify workspace requests");
+  await buildFixtureClient();
+  const fixture = await createFixtureServer({ fenceMode: "disabled" });
+  const browser = await launchBrowser(executable);
+  const page = await openPage(browser, bootstrapSource(jwt("folder-owner")) + `
+    localStorage.setItem("cf_tab_folder-owner", "folder");
+  `);
+  try {
+    await navigate(page, fixture.origin);
+    await waitFor(() => page.evaluate('!!document.querySelector("#workspace-tabpanel-folder:not([hidden]) .folder-card-open")'));
+    const loaded = await page.evaluate(`({
+      hiddenCards: document.querySelectorAll("[hidden] .photo-card").length,
+      scripts: performance.getEntriesByType("resource").map(r => new URL(r.name).pathname)
+        .filter(path => /\\/(PhotoGallery|LocationSearchPanel|geocode|FilterBar)-/.test(path)),
+    })`);
+    assert.deepEqual({ ...loaded, media: fixture.stats.media.length, shareLists: fixture.stats.shareLists },
+      { hiddenCards: 0, scripts: [], media: 0, shareLists: 0 });
+    await page.evaluate('document.getElementById("workspace-tab-timeline").click()');
+    await waitForCards(page);
+    assert.equal(fixture.stats.shareLists, 0);
+    await page.evaluate('document.getElementById("workspace-tab-moments").click()');
+    await waitFor(() => page.evaluate('!!document.querySelector(".moments-card .photo-card")'));
+    await waitFor(() => fixture.stats.shareLists > 0);
+    assert.equal(fixture.stats.shareLists, 1, "share metrics and sidebar must share one read");
+    await page.evaluate('document.getElementById("workspace-tab-timeline").click()');
+    await waitFor(() => page.evaluate('!!document.querySelector("#workspace-tabpanel-timeline:not([hidden]) .photo-card")'));
+    assert.equal(fixture.stats.apiPhotos, 1, "navigating cached views must not reload the catalog");
+  } finally {
+    page.close();
+    await browser.dispose();
+    await fixture.close();
+  }
+});
+
+test("viewing one photo only requests its own preview until download intent", async () => {
+  const executable = await findBrowser();
+  assert.ok(executable, "Chromium is required to verify viewer traffic");
+  await buildFixtureClient();
+  const metadata = Promise.withResolvers();
+  const fixture = await createFixtureServer({ fenceMode: "disabled", metadataGate: metadata.promise });
+  const browser = await launchBrowser(executable);
+  const page = await openPage(browser, bootstrapSource(jwt("viewer-owner")));
+  try {
+    await page.send("Emulation.setFocusEmulationEnabled", { enabled: true });
+    await navigate(page, fixture.origin);
+    await waitFor(() => page.evaluate(`document.querySelectorAll(".photo-thumbnail .img-loaded").length === ${PHOTO_COUNT}`));
+    const start = fixture.stats.media.length;
+    await page.evaluate('document.querySelectorAll(".photo-card-primary")[1].click()');
+    await waitFor(() => page.evaluate('!!document.querySelector(".modal-image--fadein")'));
+    await sleep(400); // Covers the former 250ms automatic ticket warmup.
+    const requests = fixture.stats.media.slice(start).map(({ path }) => path);
+    assert.deepEqual({ requests, tickets: fixture.stats.downloadTickets },
+      { requests: ["/media/viewer-owner/preview-2.png"], tickets: 0 });
+    assert.equal(await page.evaluate(`(() => {
+      const download = Array.from(document.querySelectorAll(".modal-action-btn"))
+        .find(button => button.textContent.includes("下载"));
+      download.focus();
+      return document.activeElement === download;
+    })()`), true);
+    await waitFor(() => fixture.stats.downloadTickets > 0, 3000);
+    await page.evaluate('document.querySelector(".modal-action-btn[aria-pressed]").click()');
+    await waitFor(() => fixture.stats.metadataWrites === 1);
+    await page.evaluate('document.querySelector(".modal-nav--next").click()');
+    await waitFor(() => page.evaluate('document.querySelector(".modal-image--fadein")?.src.includes("preview-3.png")'));
+    metadata.resolve();
+    await waitFor(() => page.evaluate(`performance.getEntriesByType("resource")
+      .some(r => new URL(r.name).pathname === "/api/photos/metadata" && r.responseStatus === 200)`));
+    await page.evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))");
+    const viewer = await page.evaluate(`({
+      title: document.querySelector(".modal-filename-text")?.textContent,
+      favorite: document.querySelector(".modal-action-btn[aria-pressed]")?.ariaPressed,
+      error: document.querySelector('[role="alert"]')?.textContent,
+      panel: document.querySelector('[role="tabpanel"]:not([hidden])')?.id,
+      dialogs: [...document.querySelectorAll('[aria-modal="true"]')].map(d => d.className),
+      messages: [...document.querySelectorAll('.toast-message')].map(e => e.textContent),
+    })`);
+    assert.equal(viewer.title, "photo-3.jpg",
+      `a delayed favorite response must keep the current photo: ${JSON.stringify(viewer)}`);
+    assert.equal(viewer.favorite, "false");
+    assert.equal(await page.evaluate(`document.querySelectorAll(".favorite-btn[aria-pressed=true]").length`), 1);
+    assert.equal(fixture.stats.downloadTickets, 1);
+    assert.ok(!fixture.stats.media.some(({ path }) => path.includes("original-")));
+  } finally {
+    metadata.resolve();
+    page.close();
+    await browser.dispose();
+    await fixture.close();
+  }
+});
+
 test("responsive galleries fill their container without clipping cards", async () => {
   const executable = await findBrowser();
   assert.ok(executable, "Chromium is required to verify responsive galleries");
   await buildFixtureClient();
   await mkdir(evidenceRoot, { recursive: true });
-  const fixture = await createFixtureServer({ fenceMode: "disabled" });
+  const fixture = await createFixtureServer({
+    fenceMode: "disabled",
+    firstPhotoMetadata: {
+      originalName: "长文件名-20261222-very-long-unbroken-filename-from-a-mobile-camera.jpg",
+      subject: "海边的日落和远处的山脊".repeat(6),
+      createdBy: "very-long-display-name-without-spaces",
+    },
+  });
   const browser = await launchBrowser(executable);
   const page = await openPage(browser, bootstrapSource(jwt("layout-owner")));
   const observations = [];
@@ -874,7 +991,7 @@ test("responsive galleries fill their container without clipping cards", async (
         await setViewport(page, width, 1000, width <= 600);
         const geometry = await page.evaluate(`(() => {
           const grid = document.querySelector("#workspace-tabpanel-${tab} .photo-grid");
-          grid.scrollIntoView();
+          window.scrollTo(0, 0);
           const style = getComputedStyle(grid);
           const bounds = grid.getBoundingClientRect();
           const cards = [...grid.querySelectorAll(".photo-card")];
@@ -893,7 +1010,8 @@ test("responsive galleries fill their container without clipping cards", async (
             rootOverflow: document.documentElement.scrollWidth > innerWidth + 1,
           };
         })()`);
-        observations.push({ tab, width, ...geometry });
+        observations.push({ tab, width, columns: geometry.columns.length, cards: geometry.cards.length });
+        assert.ok(geometry.cards.length > 0 && geometry.grid.width > 0, `${tab} must be visible`);
         const occupied = geometry.columns.reduce((sum, column) => sum + column, 0)
           + (geometry.columns.length - 1) * geometry.gap;
         assert.ok(Math.abs(occupied - geometry.contentWidth) <= 2,
@@ -911,36 +1029,73 @@ test("responsive galleries fill their container without clipping cards", async (
         if ([390, 768, 1440].includes(width)) {
           await page.screenshot(join(evidenceRoot, `gallery-${tab}-${width}.png`));
         }
-        await page.evaluate(
-          `document.querySelector("#workspace-tabpanel-${tab} .photo-card-primary").click()`,
-        );
-        await waitFor(() => page.evaluate('!!document.querySelector(".modal-rename-btn svg")'));
-        assert.equal(await page.evaluate(`(() => {
-          const icons = [...document.querySelectorAll(".modal-rename-btn svg, .modal-edit-btn svg")];
-          return icons.length >= 3 && icons.every(icon =>
-            icon.getAttribute("aria-hidden") === "true" && icon.getAttribute("stroke") === "currentColor");
-        })()`), true, `${tab} edit actions must use the shared decorative SVG`);
-        await page.evaluate('document.querySelector(".modal-rename-btn").click()');
-        await waitFor(() => page.evaluate('!!document.querySelector(".modal-subject-input")'));
-        await page.evaluate('document.querySelector("[aria-label=\\"取消重命名\\"]").click()');
-        await page.evaluate('document.querySelector(".modal-close").click()');
       }
-      await page.evaluate('document.getElementById("workspace-tab-timeline").click()');
-      await setViewport(page, 768, 900, false);
-      const densityColumns = [];
-      for (const label of ["小缩略图", "中缩略图", "大缩略图"]) {
-        await page.evaluate('document.querySelector(".workspace-fab-pill").click()');
-        await waitFor(() => page.evaluate('!!document.querySelector(".workspace-sidebar--open")'));
-        await page.evaluate(`document.querySelector('[aria-label="${label}"]').click()`);
-        await page.evaluate('document.querySelector(".workspace-sidebar-close").click()');
-        densityColumns.push(await page.evaluate(
-          'getComputedStyle(document.querySelector("#workspace-tabpanel-timeline .photo-grid")).gridTemplateColumns.split(" ").length',
-        ));
+      await page.evaluate(`document.querySelector("#workspace-tabpanel-${tab} .photo-card-primary").click()`);
+      await waitFor(() => page.evaluate('!!document.querySelector(".modal-rename-btn svg")'));
+      for (const [width, height] of [[1280, 844], [768, 844], [600, 320], [390, 844], [320, 640]]) {
+        await setViewport(page, width, height, width <= 600);
+        await page.evaluate('document.getAnimations().filter(a => a.effect.getTiming().iterations === 1).forEach(a => a.finish())');
+        const errors = await page.evaluate(`(() => {
+          const pane = document.querySelector(".modal-image-pane").getBoundingClientRect();
+          const buttons = [...document.querySelectorAll(".modal-close, .modal-fullscreen-btn, .modal-nav")];
+          const outside = buttons.filter(button => {
+            const box = button.getBoundingClientRect();
+            return box.left < pane.left || box.right > pane.right || box.top < pane.top || box.bottom > pane.bottom
+              || buttons.some(other => {
+                const r = other.getBoundingClientRect();
+                return button !== other && box.left < r.right && r.left < box.right && box.top < r.bottom && r.top < box.bottom;
+              });
+          });
+          const clipped = [...document.querySelectorAll(".modal-content, .modal-info, .modal-info-row, .modal-detail-grid")]
+            .filter(el => el.scrollWidth > el.clientWidth + 1);
+          return [...outside, ...clipped].map(el => el.className);
+        })()`);
+        if (width === 1280 || width === 390) {
+          await page.screenshot(join(evidenceRoot, `viewer-${tab}-${width}.png`));
+        }
+        assert.deepEqual(errors, [], `${tab} ${width}px: avoid overlapping or clipping controls`);
       }
-      assert.ok(densityColumns[0] > densityColumns[1] && densityColumns[1] > densityColumns[2],
-        `tablet size controls must change density, got ${densityColumns}`);
-      await page.evaluate('document.getElementById("workspace-tab-folder").click()');
+      assert.equal(await page.evaluate(`(() => {
+        const icons = [...document.querySelectorAll(".modal-rename-btn svg, .modal-edit-btn svg")];
+        return icons.length >= 3 && icons.every(icon =>
+          icon.getAttribute("aria-hidden") === "true" && icon.getAttribute("stroke") === "currentColor");
+      })()`), true, `${tab} edit actions must use the shared decorative SVG`);
+      await page.evaluate('document.querySelector(".modal-rename-btn").click()');
+      await waitFor(() => page.evaluate('!!document.querySelector(".modal-subject-input")'));
+      assert.equal(await page.evaluate(`document.querySelector(".modal-info").scrollWidth
+        <= document.querySelector(".modal-info").clientWidth + 1`), true, "rename must fit a 320px phone");
+      await page.evaluate('document.querySelector("[aria-label=\\"取消重命名\\"]").click()');
+      if (tab === "timeline") {
+        assert.equal(await page.evaluate(`performance.getEntriesByType("resource")
+          .some(r => /\\/(geocode|LocationSearchPanel)-/.test(r.name))`), false,
+          "a preview without GPS should not load geocoding or search code");
+      }
+      await page.evaluate(`document.querySelector('[aria-label="添加位置"]').click()`);
+      await waitFor(() => page.evaluate('!!document.querySelector(".location-search-input")'));
+      assert.equal(await page.evaluate(`(() => {
+        const input = document.querySelector(".location-search-input");
+        return input.clientWidth > 0 && input.getBoundingClientRect().right
+          <= input.closest(".location-search-panel").getBoundingClientRect().right;
+      })()`), true, "lazy location search must remain usable on a phone");
+      await page.evaluate(`document.querySelector('[aria-label="关闭位置搜索"]').click()`);
+      await page.evaluate('document.querySelector(".modal-close").click()');
     }
+    await page.evaluate('document.getElementById("workspace-tab-timeline").click()');
+    await setViewport(page, 768, 900, false);
+    const densityColumns = [];
+    for (const label of ["小缩略图", "中缩略图", "大缩略图"]) {
+      await page.evaluate('document.querySelector(".workspace-fab-pill").click()');
+      await waitFor(() => page.evaluate('!!document.querySelector(".workspace-sidebar--open")'));
+      await waitFor(() => page.evaluate(`!!document.querySelector('[aria-label="${label}"]')`));
+      await page.evaluate(`document.querySelector('[aria-label="${label}"]').click()`);
+      await page.evaluate('document.querySelector(".workspace-sidebar-close").click()');
+      densityColumns.push(await page.evaluate(
+        'getComputedStyle(document.querySelector("#workspace-tabpanel-timeline .photo-grid")).gridTemplateColumns.split(" ").length',
+      ));
+    }
+    assert.ok(densityColumns[0] > densityColumns[1] && densityColumns[1] > densityColumns[2],
+      `tablet size controls must change density, got ${densityColumns}`);
+    await page.evaluate('document.getElementById("workspace-tab-folder").click()');
     await setViewport(page, 1024, 900, false);
     await page.evaluate(`(() => {
       let activated = 0;
@@ -959,7 +1114,7 @@ test("responsive galleries fill their container without clipping cards", async (
       'getComputedStyle(document.querySelector("#workspace-tabpanel-folder .photo-grid")).gridTemplateColumns.split(" ").length',
     );
     assert.ok(standaloneColumns >= 3, "tablet PWA must not force a two-column phone layout");
-    console.log(JSON.stringify({ responsiveGallery: observations, standaloneColumns }));
+    console.log(JSON.stringify({ responsiveGallery: observations, densityColumns, standaloneColumns }));
   } finally {
     page.close();
     await browser.dispose();
@@ -977,6 +1132,9 @@ test("empty personal workspace exposes its first upload in the folder panel", as
   try {
     await navigate(page, fixture.origin);
     await waitFor(() => page.evaluate('!!document.querySelector(".empty-gallery-btn")'));
+    assert.equal(await page.evaluate(`performance.getEntriesByType("resource")
+      .some(r => /\\/(PhotoGallery|LocationSearchPanel|FilterBar)-/.test(r.name))`), false,
+      "an empty workspace must not download the gallery or its editing tools");
     await page.evaluate('document.querySelector(".empty-gallery-btn").click()');
     await waitFor(() => page.evaluate(
       '!!document.querySelector("#workspace-tabpanel-folder input[type=file]")',
@@ -984,6 +1142,15 @@ test("empty personal workspace exposes its first upload in the folder panel", as
     assert.equal(await page.evaluate(
       'document.querySelector("#workspace-tabpanel-folder").hidden',
     ), false);
+    assert.equal(await page.evaluate(`(() => {
+      const button = document.querySelector("#workspace-tabpanel-folder .folder-upload-card");
+      const input = document.querySelector("#workspace-tabpanel-folder input[type=file]");
+      let clicks = 0;
+      input.addEventListener("click", event => { clicks++; event.preventDefault(); });
+      button.focus();
+      button.click();
+      return button instanceof HTMLButtonElement && document.activeElement === button && clicks === 1;
+    })()`), true, "the upload tile must be a keyboard-operable button with one file picker");
   } finally {
     page.close();
     await browser.dispose();
@@ -1094,6 +1261,12 @@ test("pending worker readiness cannot block authorized cover network delivery", 
       }));
     })()`);
     await waitFor(() => page.evaluate(`document.querySelector(".auth-page") !== null`), 10_000);
+    assert.equal(await page.evaluate(`(() => {
+      const form = document.querySelector("#login-panel .auth-submit");
+      return getComputedStyle(document.querySelector(".auth-shell")).display === "grid"
+        && form.getBoundingClientRect().height >= 44
+        && document.documentElement.scrollWidth <= window.innerWidth;
+    })()`), true, "logout must keep the original login styles after workspace CSS loads");
     await page.evaluate(
       `sessionStorage.setItem("__cover_test_token", ${JSON.stringify(ownerBToken)})`,
     );

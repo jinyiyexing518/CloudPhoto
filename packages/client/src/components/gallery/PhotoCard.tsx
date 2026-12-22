@@ -14,6 +14,7 @@ import {
   getMediaCandidates,
   getPreferredMediaUrl,
   promoteSuccessfulMediaUrl,
+  withCoverRequestState,
 } from "../../services/mediaRoute";
 import {
   isLowInformationVideoCoverImage,
@@ -33,6 +34,7 @@ import {
   openPhotoOriginal,
 } from "./photoCardContextMenu";
 import { formatPhotoDate } from "../../utils/dateFormat";
+import PhotoIcon from "../shared/PhotoIcon";
 import { focusMenuItem, handleMenuKeyDown } from "../shared/menuKeyboard";
 import { useModalFocusBoundary } from "../shared/useModalFocusBoundary";
 
@@ -86,25 +88,6 @@ const replayDeferredPrivatePhotoCacheEnable = () =>
   import("../../services/privateCacheReset").then(
     (reset) => reset.replayDeferredPrivateCacheWrites(),
   ).catch(reportLazyBoundaryFailure);
-
-function withCoverRequestState(
-  source: string,
-  retryKey: number,
-  coverDerivative: boolean,
-): string {
-  if (source.startsWith("blob:") || source.startsWith("data:")) {
-    return source;
-  }
-  const requestState = [
-    ...(coverDerivative ? ["cf_cover=1"] : []),
-    ...(retryKey > 0 ? [`cf_cover_retry=${retryKey}`] : []),
-  ];
-  if (requestState.length === 0) return source;
-  const hashIndex = source.indexOf("#");
-  const base = hashIndex >= 0 ? source.slice(0, hashIndex) : source;
-  const hash = hashIndex >= 0 ? source.slice(hashIndex) : "";
-  return `${base}${base.includes("?") ? "&" : "?"}${requestState.join("&")}${hash}`;
-}
 
 interface Props {
   photo: Photo;
@@ -659,39 +642,38 @@ function PhotoCard({
   const contextMenuActions = [
     {
       key: "preview",
-      icon: "🔍",
+      icon: "zoom",
       label: "预览",
       run: onClick,
     },
     ...(onToggleFavorite ? [{
       key: "favorite",
-      icon: photo.favorite ? "☆" : "★",
+      icon: "favorite" as const,
       label: photo.favorite ? "取消收藏" : "收藏",
       run: () => onToggleFavorite(!photo.favorite),
     }] : []),
     {
       key: "original",
-      icon: "⬇",
+      icon: "image",
       label: "打开原图",
       run: () => openPhotoOriginal(photo.url),
     },
     ...(onMoveRequest ? [{
       key: "move",
-      icon: "→",
+      icon: "move" as const,
       label: "移动到…",
       run: onMoveRequest,
     }] : []),
     {
       key: "delete",
-      icon: "🗑",
+      icon: "trash",
       label: "删除",
-      danger: true,
       run: () => {
         deleteDialogTriggerRef.current = primaryActionRef.current;
         setShowConfirm(true);
       },
     },
-  ];
+  ] as const;
 
   const activateContextMenuAction = (run: () => void) => {
     if (primaryActionRef.current?.isConnected) {
@@ -915,7 +897,7 @@ function PhotoCard({
             )}
             {isVideo && <span className="photo-video-badge">▶</span>}
             {isHeic && <span className="photo-format-badge">HEIC</span>}
-            {photo.favorite && <span className="photo-favorite-badge" title="已收藏">★</span>}
+            {photo.favorite && <span className="photo-favorite-badge" title="已收藏"><PhotoIcon name="favorite" filled /></span>}
             {isAnimated && isMotionPhoto && (
               <span className="photo-video-badge">动态照片 📱</span>
             )}
@@ -933,8 +915,8 @@ function PhotoCard({
           {(uploadTime || takenTime || photo.createdBy || photo.subject) && (
             <span className="photo-meta">
               {photo.subject && <span id={`${descriptionId}-subject`} className="photo-subject-tag">{photo.subject}</span>}
-              {photo.createdBy && <span id={`${descriptionId}-creator`} className="photo-meta-by">👤 {photo.createdBy}</span>}
-              {showTakenDate && <span className="photo-meta-taken" title="拍摄时间">📷 {takenTime}</span>}
+              {photo.createdBy && <span id={`${descriptionId}-creator`} className="photo-meta-by">{photo.createdBy === "unknown" ? "未知上传者" : photo.createdBy}</span>}
+              {showTakenDate && <span className="photo-meta-taken" title="拍摄时间">{takenTime}</span>}
               {uploadTime && !showTakenDate && <span className="photo-meta-date">{uploadTime}</span>}
             </span>
           )}
@@ -984,7 +966,7 @@ function PhotoCard({
                     onMoveRequest();
                   }}
                 >
-                  →
+                  <PhotoIcon name="move" />
                 </button>
             )}
             {onToggleFavorite && (
@@ -999,7 +981,7 @@ function PhotoCard({
                     onToggleFavorite(!photo.favorite);
                   }}
                 >
-                  ★
+                  <PhotoIcon name="favorite" filled={photo.favorite} />
                 </button>
             )}
             <button
@@ -1013,7 +995,7 @@ function PhotoCard({
                   setShowConfirm(true);
                 }}
               >
-                <span aria-hidden="true">🗑︎</span>
+                <PhotoIcon name="trash" />
             </button>
           </div>
         )}
@@ -1096,14 +1078,14 @@ function PhotoCard({
                 <button
                   type="button"
                   role="menuitem"
-                  className={`photo-ctx-item${action.danger ? " photo-ctx-item--danger" : ""}`}
+                  className={`photo-ctx-item${action.key === "delete" ? " photo-ctx-item--danger" : ""}`}
                   tabIndex={-1}
                   onClick={(event) => {
                     event.stopPropagation();
                     activateContextMenuAction(action.run);
                   }}
                 >
-                  <span aria-hidden="true">{action.icon}</span> {action.label}
+                  <PhotoIcon name={action.icon} /> {action.label}
                 </button>
               </li>
             ))}

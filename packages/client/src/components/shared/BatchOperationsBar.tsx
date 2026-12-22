@@ -1,6 +1,6 @@
 import { useCallback, useId, useRef } from "react";
 import { createPortal } from "react-dom";
-import LocationSearchPanel from "./LocationSearchPanel";
+import LocationSearchPanel from "./LazyLocationSearchPanel";
 import { useModalFocusBoundary } from "./useModalFocusBoundary";
 
 export interface BatchOperationsBarProps {

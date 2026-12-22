@@ -19,6 +19,7 @@ import { PHOTO_WORKSPACE_POLICY_MARKER, privatePhotoListCacheKey, resolvePhotoWo
 import {
   fallbackMediaSource,
   subscribeToPreferredMediaRoute,
+  withCoverRequestState,
 } from "./services/mediaRoute";
 import { isPhotoBlobInWorkspace } from "./services/videoCoverRepairPolicy";
 import { hasOpenAriaModal, isGlobalShortcutEligible } from "./keyboard/globalShortcutEligibility";
@@ -79,7 +80,7 @@ const loadUploadWorkflow = () => Promise.all([
   import("./transfer/uploadQueue"),
   import("./services/uploadRetry"),
 ]);
-import { FilterState, emptyFilter, GridSize } from "./components/gallery/FilterBar";
+import { countActiveFilters, emptyFilter, type FilterState, type GridSize } from "./components/gallery/filterState";
 import GroupSwitcher from "./components/groups/GroupSwitcher";
 import WorkspaceFab from "./components/home/floating/WorkspaceFab";
 import WorkspaceSidebar from "./components/home/WorkspaceSidebar";
@@ -89,6 +90,7 @@ import { GroupProvider, useGroup } from "./contexts/GroupContext";
 import { useToast } from "./contexts/ToastContext";
 import OnThisDayCard from "./components/on-this-day/OnThisDayCard";
 import ErrorBoundary from "./components/shared/ErrorBoundary";
+import PhotoIcon from "./components/shared/PhotoIcon";
 import { focusMenuItem, handleMenuKeyDown } from "./components/shared/menuKeyboard";
 import DeploymentRecoveryNotice from "./components/shared/DeploymentRecoveryNotice";
 import { isScrollableModalTouchTarget, restoreFocus } from "./components/shared/modalFocus";
@@ -295,10 +297,10 @@ type SettingsFocusTarget = "overview" | "managed-shares" | "diagnostics";
 type QuickDateFilter = "today" | "last7Days" | "thisWeek" | "thisMonth";
 
 const QUICK_DATE_FILTER_OPTIONS: ReadonlyArray<{ key: QuickDateFilter; label: string; title: string }> = [
-  { key: "today", label: "📅 今天", title: "今天（本地自然日）" },
-  { key: "last7Days", label: "🕖 近7天", title: "近7天（含今天）" },
-  { key: "thisWeek", label: "🗓 本周", title: "本周（周一至周日）" },
-  { key: "thisMonth", label: "📆 本月", title: "本月（月初至月末）" },
+  { key: "today", label: "今天", title: "今天（本地自然日）" },
+  { key: "last7Days", label: "近 7 天", title: "近7天（含今天）" },
+  { key: "thisWeek", label: "本周", title: "本周（周一至周日）" },
+  { key: "thisMonth", label: "本月", title: "本月（月初至月末）" },
 ];
 
 function getPhotoUploadDateKey(photo: Photo) {
@@ -318,6 +320,20 @@ function getPhotoUploadTimestamp(photo: Photo) {
     if (Number.isFinite(timestamp)) return timestamp;
   }
   return 0;
+}
+
+function latestPhoto(photos: Photo[], matches?: (photo: Photo) => boolean) {
+  let latest: Photo | undefined;
+  let latestTime = -Infinity;
+  for (const photo of photos) {
+    if (matches && !matches(photo)) continue;
+    const time = getPhotoUploadTimestamp(photo);
+    if (time > latestTime) {
+      latest = photo;
+      latestTime = time;
+    }
+  }
+  return latest;
 }
 
 function getQuickDateRanges(referenceDate = new Date()): Record<QuickDateFilter, { dateFrom: string; dateTo: string }> {
@@ -351,7 +367,7 @@ function ProgressivePhotoPreviewImage({
   photo: Photo;
   priority: boolean;
 }) {
-  const sources = [photo.thumbnailUrl, photo.previewUrl];
+  const sources = [photo.thumbnailUrl, photo.previewUrl].map(url => url && withCoverRequestState(url));
   const source = sources.find((candidate): candidate is string => !!candidate);
   const sourceKey = sources.filter(Boolean).join("\n");
   const [failedSourceKey, setFailedSourceKey] = useState<string | null>(null);
@@ -360,7 +376,7 @@ function ProgressivePhotoPreviewImage({
   if (!source || failedSourceKey === sourceKey) {
     return (
       <span className="photo-page-preview-placeholder" aria-label="照片缩略图生成中">
-        📷
+        <PhotoIcon name="image" />
       </span>
     );
   }
@@ -445,9 +461,6 @@ interface HomeDiagnosticsSnapshot {
 
 function AppContent() {
   const { user, logout } = useAuth();
-  useEffect(() => {
-    void loadPhotoGallery();
-  }, []);
   const photoCacheScope = user ? authCacheOwner(user.id, user.role) : "";
   const { currentGroupId, groups, groupsLoaded, selectionRestored } = useGroup();
   const resolvedPhotoWorkspaceId = resolvePhotoWorkspaceRequest({
@@ -507,7 +520,6 @@ function AppContent() {
   const bannerTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const viewTabsRef = useRef<HTMLDivElement | null>(null);
   const viewTabsShellRef = useRef<HTMLDivElement | null>(null);
-  const [viewTabsScrollable, setViewTabsScrollable] = useState(false);
   const [viewTabsShowLeft, setViewTabsShowLeft] = useState(false);
   const [viewTabsShowRight, setViewTabsShowRight] = useState(false);
   const [headerHidden, setHeaderHidden] = useState(false);
@@ -611,15 +623,19 @@ function AppContent() {
     return () => document.removeEventListener("focusin", handleModalFocusIn, true);
   }, [revealHeader]);
 
+  const lastVisibleGroup = useRef<string | null>(null);
   useEffect(() => {
-    if (!groupsLoaded) return;
+    if (!groupsLoaded || !selectionRestored) return;
+    const previous = lastVisibleGroup.current;
+    lastVisibleGroup.current = currentGroupId;
+    if (previous === null || previous === currentGroupId) return;
     const group = groups.find((g) => g.id === currentGroupId);
-    const label = currentGroupId === "" ? "📷 个人空间" : `👥 ${group?.name ?? "群组"}`;
+    const label = currentGroupId === "" ? "个人空间" : group?.name ?? "群组";
     setLocationBanner(label);
     if (bannerTimer.current) clearTimeout(bannerTimer.current);
     bannerTimer.current = setTimeout(() => setLocationBanner(null), 2200);
     return () => { if (bannerTimer.current) clearTimeout(bannerTimer.current); };
-  }, [currentGroupId, groupsLoaded]); // groups intentionally omitted — only care when user switches
+  }, [currentGroupId, groupsLoaded, selectionRestored]);
 
   useEffect(() => {
     const onUpdateReady = () => {
@@ -691,9 +707,6 @@ function AppContent() {
   const [momentsShareViews, setMomentsShareViews] = useState<Record<string, number>>({});
   const [momentsDisplayCount, setMomentsDisplayCount] = useState<number | null>(null);
   const [managedShareLinks, setManagedShareLinks] = useState<ManagedShareLink[]>([]);
-  const [managedShareLinksCount, setManagedShareLinksCount] = useState(0);
-  const [managedShareViewsTotal, setManagedShareViewsTotal] = useState(0);
-  const [topSharedPhotoName, setTopSharedPhotoName] = useState<string | null>(null);
   const [homeDiagnostics, setHomeDiagnostics] = useState<HomeDiagnosticsSnapshot>({
     localMomentsCount: 0,
     persistenceStatus: "unknown",
@@ -707,13 +720,9 @@ function AppContent() {
   const focusClearTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const installGuideRestoreFocusRef = useRef<HTMLElement | null>(null);
   const [isDragOver, setIsDragOver] = useState(false);
-  // Deferred mount: FolderView is lazy-loaded, so we only mount it on the user's first visit
-  // to the folder tab. Once mounted it stays mounted (tab-caching). Avoids a failed dynamic
-  // import error ("main渲染失败") on app startup when the network/VM is briefly unavailable.
-  const [folderMounted, setFolderMounted] = useState(() => activeTab === "folder");
-  // Moments performs a full-photo statistics request, so do not mount it behind
-  // display:none until the user actually opens the tab.
-  const [momentsMounted, setMomentsMounted] = useState(() => activeTab === "moments");
+  const [timelineMounted, setTimelineMounted] = useState(false);
+  const [folderMounted, setFolderMounted] = useState(false);
+  const [momentsMounted, setMomentsMounted] = useState(false);
   const [dragFileCount, setDragFileCount] = useState(0);
   const whatsNewMountRequest = useRef(0);
   const cancelIdleWhatsNewMount = useRef<(() => void) | null>(null);
@@ -1032,27 +1041,19 @@ function AppContent() {
     };
   }, [activeTab, sidebarOpen]);
 
-  // Derived lists for filter dropdowns
-  const uploaders = useMemo(
-    () => [...new Set(photos.map((p) => p.createdBy).filter(Boolean) as string[])].sort(),
-    [photos]
-  );
-  const subjects = useMemo(
-    () => [...new Set(photos.map((p) => p.subject).filter(Boolean) as string[])].sort(),
-    [photos]
-  );
-
+  const activeFiltersCount = countActiveFilters(filters);
   const filteredPhotos = useMemo(() => {
+    if (!photoListComplete || !activeFiltersCount) return photos;
+    const name = filters.name.toLowerCase();
+    const subject = filters.subject.toLowerCase();
     return photos.filter((p) => {
-      const name = (p.originalName || p.name.replace(/^\d+-/, "")).toLowerCase();
-      const dateKey = getPhotoSortDateKey(p, photoSortKey);
-
-      if (filters.name && !name.includes(filters.name.toLowerCase())) return false;
-      if (filters.subject && !(p.subject ?? "").toLowerCase().includes(filters.subject.toLowerCase())) return false;
+      if (name && !(p.originalName || p.name.replace(/^\d+-/, "")).toLowerCase().includes(name)) return false;
+      if (subject && !(p.subject ?? "").toLowerCase().includes(subject)) return false;
       if (filters.uploader && p.createdBy !== filters.uploader) return false;
-      if ((filters.dateFrom || filters.dateTo) && !dateKey) return false;
-      if (filters.dateFrom && dateKey && dateKey < filters.dateFrom) return false;
-      if (filters.dateTo && dateKey && dateKey > filters.dateTo) return false;
+      if (filters.dateFrom || filters.dateTo) {
+        const dateKey = getPhotoSortDateKey(p, photoSortKey);
+        if (!dateKey || (filters.dateFrom && dateKey < filters.dateFrom) || (filters.dateTo && dateKey > filters.dateTo)) return false;
+      }
       if (filters.favoriteOnly && !p.favorite) return false;
       if (filters.missingSubjectOnly && Boolean(p.subject?.trim())) return false;
       if (filters.uncategorizedOnly && Boolean((p.folder ?? "").trim())) return false;
@@ -1060,12 +1061,7 @@ function AppContent() {
       if (filters.folder && (p.folder ?? "").trim() !== filters.folder) return false;
       return true;
     });
-  }, [photos, filters, photoSortKey]);
-
-  const todayUploads = useMemo(() => {
-    const today = getQuickDateRanges().today.dateFrom;
-    return photos.filter((photo) => getPhotoUploadDateKey(photo) === today);
-  }, [photos]);
+  }, [photos, filters, photoSortKey, photoListComplete, activeFiltersCount]);
 
   const greetingText = useMemo(() => {
     const h = new Date().getHours();
@@ -1075,46 +1071,58 @@ function AppContent() {
     return "晚上好";
   }, []);
 
-  const weeklyStats = useMemo(() => {
-    const range = getQuickDateRanges().thisWeek;
-    const thisWeek = photos.filter((photo) => {
-      const dateKey = getPhotoUploadDateKey(photo);
-      return dateKey !== null && dateKey >= range.dateFrom && dateKey <= range.dateTo;
-    }).length;
-    const favorites = photos.filter((p) => p.favorite).length;
-    return { thisWeek, favorites };
-  }, [photos]);
-
-  const storageUsed = useMemo(() => {
-    const totalBytes = photos.reduce((sum, p) => sum + (p.size ?? 0), 0);
-    if (totalBytes < 1024 * 1024) return `${(totalBytes / 1024).toFixed(0)} KB`;
-    if (totalBytes < 1024 * 1024 * 1024) return `${(totalBytes / (1024 * 1024)).toFixed(1)} MB`;
-    return `${(totalBytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
-  }, [photos]);
-
-  const availableFolders = useMemo(
-    () => [...new Set(photos.map((p) => (p.folder ?? "").trim()).filter(Boolean))].sort(),
-    [photos]
-  );
-
+  // Do not rescan every growing partial page for controls that need a complete catalog.
+  const { uploaders, subjects, availableFolders, weeklyStats, todayCount, recentUploads,
+    missingSubjectCount, uncategorizedCount, locationCount, storageUsed } = useMemo(() => {
+    const { today, thisWeek, last7Days } = getQuickDateRanges();
+    const folders = new Set<string>();
+    const creators = new Set<string>();
+    const topics = new Set<string>();
+    const recentUploads: Photo[] = [];
+    const weeklyStats = { thisWeek: 0, favorites: 0 };
+    let todayCount = 0;
+    let missingSubjectCount = 0;
+    let uncategorizedCount = 0;
+    let locationCount = 0;
+    let bytes = 0;
+    for (const photo of photoListComplete ? photos : []) {
+      const key = getPhotoUploadDateKey(photo);
+      if (key === today.dateFrom) todayCount++;
+      if (key >= thisWeek.dateFrom && key <= thisWeek.dateTo) weeklyStats.thisWeek++;
+      if (key >= last7Days.dateFrom && key <= last7Days.dateTo) recentUploads.push(photo);
+      if (photo.favorite) weeklyStats.favorites++;
+      if (photo.createdBy) creators.add(photo.createdBy);
+      if (photo.subject) topics.add(photo.subject);
+      if (!photo.subject?.trim()) missingSubjectCount++;
+      const folder = photo.folder?.trim();
+      if (folder) folders.add(folder);
+      else uncategorizedCount++;
+      if (hasValidGps(photo.gpsLat, photo.gpsLon)) locationCount++;
+      bytes += photo.size ?? 0;
+    }
+    const storageUsed = bytes < 1024 ** 2 ? `${(bytes / 1024).toFixed(0)} KB`
+      : bytes < 1024 ** 3 ? `${(bytes / 1024 ** 2).toFixed(1)} MB` : `${(bytes / 1024 ** 3).toFixed(2)} GB`;
+    return {
+      uploaders: [...creators].sort(), subjects: [...topics].sort(), availableFolders: [...folders].sort(),
+      weeklyStats, todayCount, recentUploads, missingSubjectCount, uncategorizedCount, locationCount, storageUsed,
+    };
+  }, [photoListComplete, photos]);
+  const folderCount = availableFolders.length;
+  const needsMoments = momentsMounted || activeTab === "moments";
   const importantPhotos = useMemo(() => {
-    return [...photos]
+    if (!needsMoments || !photoListComplete) return [];
+    return photos
       .map((p) => ({ p, score: scorePhotoImportance(p) }))
       .sort((a, b) => b.score - a.score)
-      .map((x) => x.p)
-      .slice(0, MOMENTS_MAX_PHOTOS);
-  }, [photos]);
+      .slice(0, MOMENTS_MAX_PHOTOS)
+      .map((x) => x.p);
+  }, [photos, needsMoments, photoListComplete]);
 
-  const folderCount = useMemo(
-    () => new Set(photos.map((photo) => (photo.folder ?? "").trim()).filter(Boolean)).size,
-    [photos],
-  );
   useEffect(() => {
     const updateViewTabAffordance = () => {
       const node = viewTabsRef.current;
       if (!node) return;
       const canScroll = node.scrollWidth > node.clientWidth + 8;
-      setViewTabsScrollable(canScroll);
       setViewTabsShowLeft(canScroll && node.scrollLeft > 8);
       setViewTabsShowRight(canScroll && node.scrollLeft + node.clientWidth < node.scrollWidth - 8);
     };
@@ -1122,70 +1130,43 @@ function AppContent() {
     updateViewTabAffordance();
     window.addEventListener("resize", updateViewTabAffordance);
     return () => window.removeEventListener("resize", updateViewTabAffordance);
-  }, [activeTab, filteredPhotos.length, folderCount, importantPhotos.length]);
+  }, [activeTab, filteredPhotos.length, folderCount, momentsDisplayCount, locationCount]);
 
   // Mount expensive panels on first visit, then retain their local UI state.
+  const hasPhotos = photos.length > 0;
   useEffect(() => {
-    if (activeTab === "folder") setFolderMounted(true);
-    if (activeTab === "moments") setMomentsMounted(true);
-  }, [activeTab]);
+    if (photoListComplete && photosGroupId === resolvedPhotoWorkspaceId) {
+      if (activeTab === "folder") setFolderMounted(true);
+      if (activeTab === "timeline" && hasPhotos) setTimelineMounted(true);
+      if (activeTab === "moments" && hasPhotos) setMomentsMounted(true);
+    } else if (hasPhotos && !photoListComplete && (activeTab === "timeline" || activeTab === "moments")) {
+      void loadPhotoGallery().catch(reportLazyBoundaryFailure);
+    }
+  }, [activeTab, hasPhotos, photoListComplete, photosGroupId, resolvedPhotoWorkspaceId]);
 
-  const missingSubjectCount = useMemo(
-    () => photos.filter((photo) => !photo.subject?.trim()).length,
-    [photos],
-  );
-
-  const uncategorizedCount = useMemo(
-    () => photos.filter((photo) => !(photo.folder ?? "").trim()).length,
-    [photos],
-  );
-
-  const timelineHasActiveFilters = useMemo(
-    () => Boolean(filters.name || filters.subject || filters.uploader || filters.dateFrom || filters.dateTo || filters.favoriteOnly || filters.missingSubjectOnly || filters.uncategorizedOnly || filters.noGpsOnly),
-    [filters],
-  );
-
-  const activeFiltersCount = useMemo(() => {
-    let count = 0;
-    if (filters.name) count++;
-    if (filters.subject) count++;
-    if (filters.uploader) count++;
-    if (filters.dateFrom || filters.dateTo) count++;
-    if (filters.favoriteOnly) count++;
-    if (filters.missingSubjectOnly) count++;
-    if (filters.uncategorizedOnly) count++;
-    if (filters.noGpsOnly) count++;
-    return count;
-  }, [filters]);
   const workspaceTabDetails: Record<ViewTab, {
     label: string;
-    icon: string;
     count: number | null;
     filterActive?: boolean;
   }> = {
     timeline: {
       label: "时间线",
-      icon: "🕐",
       count: photoListComplete ? filteredPhotos.length : null,
       filterActive: photoListComplete && activeFiltersCount > 0,
     },
-    folder: { label: "文件夹", icon: "📁", count: photoListComplete ? folderCount : null },
+    folder: { label: "文件夹", count: photoListComplete ? folderCount : null },
     moments: {
       label: "重要片段",
-      icon: "⭐",
       count: photoListComplete
-        ? momentsDisplayCount ?? Math.min(importantPhotos.length, 20)
+        ? momentsDisplayCount ?? Math.min(photos.length, 20)
         : null,
     },
     map: {
       label: "记忆地图",
-      icon: "🗺️",
-      count: photoListComplete
-        ? photos.filter((photo) => hasValidGps(photo.gpsLat, photo.gpsLon)).length || null
-        : null,
+      count: locationCount || null,
     },
-    capsule: { label: "时光胶囊", icon: "💌", count: null },
-    story: { label: "自动故事", icon: "🎬", count: null },
+    capsule: { label: "时光胶囊", count: null },
+    story: { label: "自动故事", count: null },
   };
 
   const quickDateRanges = getQuickDateRanges();
@@ -1211,28 +1192,29 @@ function AppContent() {
     toggleQuickDateFilter("today");
   }, [toggleQuickDateFilter]);
 
-  const recentUploads = useMemo(() => {
-    const range = getQuickDateRanges().last7Days;
-    return photos.filter((photo) => {
-      const dateKey = getPhotoUploadDateKey(photo);
-      return dateKey !== null && dateKey >= range.dateFrom && dateKey <= range.dateTo;
-    });
-  }, [photos]);
-
   const latestUploadText = useMemo(() => {
-    const latestPhoto = [...photos].sort((a, b) => getPhotoUploadTimestamp(b) - getPhotoUploadTimestamp(a))[0];
-    if (!latestPhoto) return "暂无上传记录";
-    const timestamp = getPhotoUploadTimestamp(latestPhoto);
+    const photo = sidebarOpen && photoListComplete ? latestPhoto(photos) : null;
+    if (!photo) return "暂无上传记录";
+    const timestamp = getPhotoUploadTimestamp(photo);
     return timestamp ? (formatPhotoDateTimeSeconds(timestamp) || "暂无上传时间") : "暂无上传时间";
-  }, [photos]);
+  }, [photos, sidebarOpen, photoListComplete]);
 
-  const expiringSoonShareLinks = useMemo(() => {
+  const shareSummary = useMemo(() => {
     const now = Date.now();
     const twoDaysMs = 48 * 60 * 60 * 1000;
-    return managedShareLinks.filter((item) => {
-      const expiresAt = new Date(item.expiresAt).getTime();
-      return item.status === "active" && Number.isFinite(expiresAt) && expiresAt > now && expiresAt - now <= twoDaysMs;
-    });
+    let active = 0;
+    let expiring = 0;
+    let views = 0;
+    let top: ManagedShareLink | undefined;
+    for (const link of managedShareLinks) {
+      views += link.viewCount ?? 0;
+      if (!top || (link.viewCount ?? 0) > (top.viewCount ?? 0)) top = link;
+      if (link.status !== "active") continue;
+      active++;
+      const remaining = new Date(link.expiresAt).getTime() - now;
+      if (remaining > 0 && remaining <= twoDaysMs) expiring++;
+    }
+    return { active, expiring, views, top: top?.displayName ?? null };
   }, [managedShareLinks]);
 
   const momentsStats = useMemo(() => {
@@ -1275,6 +1257,12 @@ function AppContent() {
     setPhotoListComplete(false);
     setPhotoListProgress({ loaded: 0, total: 0 });
     setSidebarOpen(false);
+    setTimelineMounted(false);
+    setFolderMounted(false);
+    setMomentsMounted(false);
+    setManagedShareLinks([]);
+    setMomentsShareViews({});
+    setMomentsDisplayCount(null);
   }, [photoCacheScope, resolvedPhotoWorkspaceId]);
 
   useEffect(() => subscribeToPreferredMediaRoute(() => {
@@ -1420,31 +1408,29 @@ function AppContent() {
   useLayoutEffect(() => { resetFilters(); }, [currentGroupId, resetFilters]);
 
   useEffect(() => {
-    let disposed = false;
+    if (activeTab !== "moments" || !photoListComplete || !hasPhotos || !resolvedPhotoWorkspaceKey
+      || photosGroupId !== resolvedPhotoWorkspaceId) return;
+    const controller = new AbortController();
+    const generation = getAuthGeneration();
+    const isCurrent = () => !controller.signal.aborted && generation === getAuthGeneration();
     const loadManagedShareSummary = async () => {
       try {
-        const links = await listManagedShareLinks();
-        if (disposed) return;
-        const safeLinks = Array.isArray(links) ? links : [];
-        setManagedShareLinks(safeLinks);
-        setManagedShareLinksCount(safeLinks.filter((item) => item.status === "active").length);
-        setManagedShareViewsTotal(safeLinks.reduce((sum, item) => sum + (item.viewCount ?? 0), 0));
-        const topLink = [...safeLinks].sort((a, b) => (b.viewCount ?? 0) - (a.viewCount ?? 0))[0];
-        setTopSharedPhotoName(topLink?.displayName ?? null);
-      } catch {
-        if (!disposed) {
-          setManagedShareLinks([]);
-          setManagedShareLinksCount(0);
-          setManagedShareViewsTotal(0);
-          setTopSharedPhotoName(null);
+        const links = await listManagedShareLinks({ signal: controller.signal });
+        if (!isCurrent()) return;
+        const counts: Record<string, number> = {};
+        for (const { blobName } of links) {
+          if (blobName) counts[blobName] = (counts[blobName] ?? 0) + 1;
         }
+        setManagedShareLinks(links);
+        setMomentsShareViews(counts);
+      } catch {
+        if (!isCurrent()) return;
+        showToast("分享统计暂时不可用，请稍后重新打开重要片段", "info");
       }
     };
     void loadManagedShareSummary();
-    return () => {
-      disposed = true;
-    };
-  }, [currentGroupId]);
+    return () => controller.abort();
+  }, [activeTab, photoListComplete, hasPhotos, photosGroupId, resolvedPhotoWorkspaceId, resolvedPhotoWorkspaceKey, showToast]);
 
   useEffect(() => {
     const loadHomeDiagnostics = () => {
@@ -1474,30 +1460,6 @@ function AppContent() {
       window.removeEventListener("focus", loadHomeDiagnostics);
     };
   }, [photoCacheScope, resolvedPhotoWorkspaceId]);
-
-  useEffect(() => {
-    if (activeTab !== "moments") return;
-    let disposed = false;
-    const loadMomentsViews = async () => {
-      try {
-        const linksRaw = await listManagedShareLinks();
-        const links = Array.isArray(linksRaw) ? linksRaw : [];
-        const counts = links.reduce<Record<string, number>>((acc, item) => {
-          const key = item.blobName;
-          if (!key) return acc;
-          acc[key] = (acc[key] ?? 0) + 1;
-          return acc;
-        }, {});
-        if (!disposed) setMomentsShareViews(counts);
-      } catch {
-        if (!disposed) setMomentsShareViews({});
-      }
-    };
-    void loadMomentsViews();
-    return () => {
-      disposed = true;
-    };
-  }, [activeTab]);
 
   useEffect(() => {
     if (!transferring) return;
@@ -2390,7 +2352,7 @@ function AppContent() {
 
   const jumpToRecentUploads = () => {
     setPhotoSortKey("uploaded");
-    const targetPhoto = [...recentUploads].sort((a, b) => getPhotoUploadTimestamp(b) - getPhotoUploadTimestamp(a))[0];
+    const targetPhoto = latestPhoto(recentUploads);
     if (!targetPhoto) {
       switchTab("timeline");
       return;
@@ -2403,9 +2365,7 @@ function AppContent() {
   };
 
   const jumpToMissingSubjectPhotos = () => {
-    const targetPhoto = [...photos]
-      .filter((photo) => !photo.subject?.trim())
-      .sort((a, b) => getPhotoUploadTimestamp(b) - getPhotoUploadTimestamp(a))[0];
+    const targetPhoto = latestPhoto(photos, (photo) => !photo.subject?.trim());
     if (!targetPhoto) {
       switchTab("timeline");
       return;
@@ -2426,9 +2386,7 @@ function AppContent() {
   };
 
   const jumpToUncategorizedPhotos = () => {
-    const targetPhoto = [...photos]
-      .filter((photo) => !(photo.folder ?? "").trim())
-      .sort((a, b) => getPhotoUploadTimestamp(b) - getPhotoUploadTimestamp(a))[0];
+    const targetPhoto = latestPhoto(photos, (photo) => !photo.folder?.trim());
     if (!targetPhoto) {
       switchTab("timeline");
       return;
@@ -2443,11 +2401,7 @@ function AppContent() {
     [pwaInstall.platform],
   );
 
-  const installBannerText = useMemo(() => {
-    if (pwaInstall.mode === "ios") return "可安装为 App：在 Safari 中点“分享 → 添加到主屏幕”。";
-    if (canInstall) return "可安装为 App：点击“立即安装”后，可从桌面图标直接打开。";
-    return "可安装为 App：打开安装指引，按设备步骤安装到桌面/主屏幕。";
-  }, [canInstall, pwaInstall.mode]);
+  const installBannerText = pwaInstall.mode === "ios" ? "添加到主屏幕" : "安装到设备";
   const workspaceUnavailable = loading || loadError || photos.length === 0;
   const renderPhotoListProgress = () => (
     <PhotoGridSkeleton
@@ -2477,9 +2431,9 @@ function AppContent() {
     if (photos.length === 0) {
       return (
         <div className="empty-gallery">
-          <div className="empty-gallery-icon">📷</div>
-          <p className="empty-gallery-title">还没有照片</p>
-          <p className="empty-gallery-sub">前往文件夹视图，开始上传你的第一张照片吧</p>
+          <div className="empty-gallery-icon"><PhotoIcon name="image" /></div>
+          <p className="empty-gallery-title">上传你的第一张照片</p>
+          <p className="empty-gallery-sub">照片会按日期自动排列，也可以用文件夹整理。</p>
           <div className="empty-gallery-actions">
             <button className="empty-gallery-btn" onClick={() => switchTab("folder")}>去上传照片</button>
           </div>
@@ -2539,7 +2493,7 @@ function AppContent() {
         </svg>
         <h1>
           Cloud Photo
-          <span className="header-greeting">{greetingText} 👋</span>
+          <span className="header-greeting">{greetingText}</span>
         </h1>
         <GroupSwitcher
           onBeforeSelect={handleGroupSwitch}
@@ -2866,7 +2820,7 @@ function AppContent() {
 
         <DeploymentRecoveryNotice />
 
-        {!isStandalone && !installBannerDismissed && (
+        {!isStandalone && !installBannerDismissed && !updateReady && (
           <div className="pwa-install-banner">
             <span>{installBannerText}</span>
             <div className="pwa-install-actions">
@@ -2890,12 +2844,7 @@ function AppContent() {
           onFocusCapture={handleNavigationFocusCapture}
           onKeyDownCapture={revealHeader}
         >
-        <div className={`view-tabs-shell${viewTabsScrollable ? " view-tabs-shell--scrollable" : ""}`}>
-          {viewTabsScrollable && (
-            <div className="view-tabs-meta">
-              <span className="view-tabs-hint">← 左右滑动 →</span>
-            </div>
-          )}
+        <div className="view-tabs-shell">
           <div className="view-tabs-scroll-area">
           <div className={`view-tabs-fade view-tabs-fade--left${viewTabsShowLeft ? " is-visible" : ""}`} />
           <div className={`view-tabs-fade view-tabs-fade--right${viewTabsShowRight ? " is-visible" : ""}`} />
@@ -2912,7 +2861,7 @@ function AppContent() {
           }}
           >
             {WORKSPACE_TAB_ORDER.map((tab) => {
-              const { label, icon, count, filterActive } = workspaceTabDetails[tab];
+              const { label, count, filterActive } = workspaceTabDetails[tab];
               return (
                 <button
                   type="button"
@@ -2927,7 +2876,8 @@ function AppContent() {
                   onClick={() => activateWorkspaceTab(tab)}
                   onKeyDown={(event) => handleWorkspaceTabKeyDown(event, tab)}
                 >
-                  <span aria-hidden="true">{icon} {label}</span>
+                  <PhotoIcon name={tab} />
+                  <span aria-hidden="true">{label}</span>
                   {count !== null && (
                     <span aria-hidden="true" className="view-tab-count">{count}</span>
                   )}
@@ -2937,8 +2887,8 @@ function AppContent() {
             })}
           </div>
           </div>
-          {activeTab === "timeline" && photoListComplete && (
-            <div className="quick-date-chips">
+          {activeTab === "timeline" && photoListComplete && hasPhotos && (
+            <div className="quick-date-chips" role="group" aria-label="快速筛选与排序">
               {QUICK_DATE_FILTER_OPTIONS.map(({ key, label, title }) => (
                 <button
                   key={key}
@@ -2950,42 +2900,48 @@ function AppContent() {
               ))}
               <button
                 className={`quick-chip${filters.favoriteOnly ? " active" : ""}`}
+                aria-pressed={filters.favoriteOnly}
                 onClick={() => setFilters((f) => ({ ...f, favoriteOnly: !f.favoriteOnly }))}
-              >⭐ 收藏</button>
+              ><PhotoIcon name="favorite" filled={filters.favoriteOnly} />收藏</button>
               {availableFolders.slice(0, 4).map((folder) => (
                 <button
                   key={folder}
                   className={`quick-chip quick-chip--folder${filters.folder === folder ? " active" : ""}`}
+                  aria-pressed={filters.folder === folder}
                   onClick={() => setFilters((f) => ({ ...f, folder: f.folder === folder ? "" : folder }))}
                   title={folder}
-                >📁 {folder.split("/").filter(Boolean).pop() ?? folder}</button>
+                ><PhotoIcon name="folder" /><span>{folder.split("/").filter(Boolean).pop() ?? folder}</span></button>
               ))}
               {missingSubjectCount > 0 && (
                 <button
                   className={`quick-chip quick-chip--organize${filters.missingSubjectOnly ? " active" : ""}`}
+                  aria-pressed={filters.missingSubjectOnly}
                   onClick={() => setFilters((f) => ({ ...f, missingSubjectOnly: !f.missingSubjectOnly, uncategorizedOnly: false }))}
-                >🏷 无主题 {missingSubjectCount}</button>
+                >无主题 {missingSubjectCount}</button>
               )}
               {uncategorizedCount > 0 && (
                 <button
                   className={`quick-chip quick-chip--organize${filters.uncategorizedOnly ? " active" : ""}`}
+                  aria-pressed={filters.uncategorizedOnly}
                   onClick={() => setFilters((f) => ({ ...f, uncategorizedOnly: !f.uncategorizedOnly, missingSubjectOnly: false }))}
-                >📂 未分类 {uncategorizedCount}</button>
+                >未分类 {uncategorizedCount}</button>
               )}
               {activeFiltersCount > 0 && (
-                <button className="quick-chip quick-chip--clear" onClick={() => resetFilters()}>✕ 清空</button>
+                <button className="quick-chip quick-chip--clear" onClick={() => resetFilters()}>清空筛选</button>
               )}
               {/* Sort key toggle */}
               <button
-                className={`quick-chip${photoSortKey === "taken" ? " quick-chip--sort active" : ""}`}
+                className={`quick-chip quick-chip--sort${photoSortKey === "taken" ? " active" : ""}`}
+                aria-pressed={photoSortKey === "taken"}
                 onClick={() => setPhotoSortKey("taken")}
                 title="按照片拍摄时间排序和筛选日期"
-              >📷 拍摄时间</button>
+              >拍摄时间</button>
               <button
-                className={`quick-chip${photoSortKey === "uploaded" ? " quick-chip--sort active" : ""}`}
+                className={`quick-chip quick-chip--sort${photoSortKey === "uploaded" ? " active" : ""}`}
+                aria-pressed={photoSortKey === "uploaded"}
                 onClick={() => setPhotoSortKey("uploaded")}
                 title="按上传时间排序和筛选日期"
-              >☁ 上传时间</button>
+              >上传时间</button>
               {/* Sort order toggle */}
               <button
                 className={`quick-chip quick-chip--sort${photoSortAsc ? " active" : ""}`}
@@ -2998,33 +2954,41 @@ function AppContent() {
 
         {activeTab === "timeline" && photoListComplete && photos.length > 0 && (
             <div className="weekly-summary-card">
-              <button
-                className="weekly-summary-toggle"
-                onClick={() => setWeeklyCardExpanded((v) => !v)}
-              >
-                <span className="weekly-summary-title">📊 本周概况</span>
-                {!weeklyCardExpanded && (
-                  <span className="weekly-summary-peek">{weeklyStats.thisWeek} 张上传 · ⭐ {weeklyStats.favorites} 收藏 · 💾 {storageUsed}</span>
+              <div className="weekly-summary-toolbar">
+                <button
+                  className="weekly-summary-toggle"
+                  aria-expanded={weeklyCardExpanded}
+                  onClick={() => setWeeklyCardExpanded((v) => !v)}
+                >
+                  <span className="weekly-summary-title">本周概况</span>
+                  {!weeklyCardExpanded && (
+                    <span className="weekly-summary-peek">{weeklyStats.thisWeek} 张上传 · {weeklyStats.favorites} 张收藏 · {storageUsed}</span>
+                  )}
+                  <span className="weekly-summary-chevron" aria-hidden="true"><PhotoIcon name="next" /></span>
+                </button>
+                {todayCount > 0 && !filters.dateFrom && !filters.dateTo && (
+                  <button className="today-uploads-jump" onClick={showTodayUploads} title="仅查看今日上传">
+                    今日上传 {todayCount} 张
+                  </button>
                 )}
-                <span className="weekly-summary-chevron">{weeklyCardExpanded ? "▲" : "▼"}</span>
-              </button>
+              </div>
               {weeklyCardExpanded && (
                 <div className="weekly-summary-body">
                   <div className="weekly-summary-row">
-                    <span>📸 本周上传</span><strong>{weeklyStats.thisWeek} 张</strong>
+                    <span>本周上传</span><strong>{weeklyStats.thisWeek} 张</strong>
                   </div>
                   <div className="weekly-summary-row">
-                    <span>⭐ 总收藏</span><strong>{weeklyStats.favorites} 张</strong>
+                    <span>总收藏</span><strong>{weeklyStats.favorites} 张</strong>
                   </div>
                   <div className="weekly-summary-row">
-                    <span>📁 文件夹</span><strong>{availableFolders.length} 个</strong>
+                    <span>文件夹</span><strong>{availableFolders.length} 个</strong>
                   </div>
                   <div className="weekly-summary-row">
-                    <span>💾 占用存储</span><strong>{storageUsed}</strong>
+                    <span>占用存储</span><strong>{storageUsed}</strong>
                   </div>
-                  {todayUploads.length > 0 && (
+                  {todayCount > 0 && (
                     <div className="weekly-summary-row weekly-summary-row--highlight">
-                      <span>🌟 今日上传</span><strong>{todayUploads.length} 张</strong>
+                      <span>今日上传</span><strong>{todayCount} 张</strong>
                     </div>
                   )}
                   <button
@@ -3033,7 +2997,7 @@ function AppContent() {
                       const text = `📷 Cloud Photo 周报\n本周上传：${weeklyStats.thisWeek} 张\n总收藏：${weeklyStats.favorites} 张\n文件夹：${availableFolders.length} 个\n总照片：${photos.length} 张\n占用存储：${storageUsed}`;
                       void navigator.clipboard.writeText(text).then(() => showToast("周报已复制到剪贴板 📋", "success"));
                     }}
-                  >📋 复制周报</button>
+                  >复制周报</button>
                 </div>
               )}
             </div>
@@ -3043,7 +3007,7 @@ function AppContent() {
 
         <div className="workspace-layout">
           <div className="workspace-main">
-            {photoListComplete && (activeTab === "timeline" || activeTab === "moments") && (
+            {photoListComplete && hasPhotos && (activeTab === "timeline" || activeTab === "moments") && (
               <WorkspaceFab
                 activeTab={activeTab as "timeline" | "moments"}
                 hidden={sidebarOpen}
@@ -3054,8 +3018,7 @@ function AppContent() {
               />
             )}
 
-            {/* ── Timeline panel ── kept mounted so thumbnail imgLoaded state and browser-cached
-                images survive tab switches. Only hidden via CSS, never unmounted. */}
+            {/* Preserve loaded cards after the first timeline visit in this workspace. */}
             <div
               role="tabpanel"
               id={workspaceTabPanelId("timeline")}
@@ -3063,7 +3026,7 @@ function AppContent() {
               tabIndex={activeTab === "timeline" ? 0 : -1}
               hidden={activeTab !== "timeline"}
             >
-              {workspaceUnavailable
+              {activeTab !== "timeline" && (!timelineMounted || !photoListComplete) ? null : workspaceUnavailable
                 ? (activeTab === "timeline" ? renderWorkspaceStatus(true) : null)
                 : !photoListComplete ? (
                   <ProgressivePhotoPreview
@@ -3079,13 +3042,13 @@ function AppContent() {
                 recovery
                 onError={reportLazyBoundaryFailure}
               >
-              {activeTab === "timeline" && filteredPhotos.length === 0 ? (
+              {filteredPhotos.length === 0 ? (
                 <div className="empty-gallery empty-gallery--actionable">
-                  <div className="empty-gallery-icon">🔎</div>
+                  <div className="empty-gallery-icon"><PhotoIcon name="zoom" /></div>
                   <p className="empty-gallery-title">当前筛选没有匹配照片</p>
                   <p className="empty-gallery-sub">可以一键清空筛选，或者去文件夹视图继续上传和整理。</p>
                   <div className="empty-gallery-actions">
-                    {timelineHasActiveFilters && (
+                    {activeFiltersCount > 0 && (
                       <button className="empty-gallery-btn" onClick={() => resetFilters()}>
                         清空筛选
                       </button>
@@ -3097,15 +3060,6 @@ function AppContent() {
                 </div>
               ) : (
                 <>
-                  {todayUploads.length > 0 && !filters.dateFrom && !filters.dateTo && (
-                    <div className="today-uploads-notice">
-                      <span>📸 今天上传了 <strong>{todayUploads.length}</strong> 张</span>
-                      <button
-                        className="today-uploads-jump"
-                        onClick={showTodayUploads}
-                      >仅查看今日</button>
-                    </div>
-                  )}
                   <OnThisDayCard photos={photos} onJumpToPhoto={jumpToTimelinePhoto} />
                   <Suspense fallback={<PhotoGridSkeleton label="正在加载照片视图…" />}>
                     <PhotoGallery
@@ -3343,10 +3297,10 @@ function AppContent() {
             latestUploadText={latestUploadText}
             missingSubjectCount={missingSubjectCount}
             uncategorizedCount={uncategorizedCount}
-            managedShareLinksCount={managedShareLinksCount}
-            managedShareViewsTotal={managedShareViewsTotal}
-            expiringSoonShareLinksCount={expiringSoonShareLinks.length}
-            topSharedPhotoName={topSharedPhotoName}
+            managedShareLinksCount={shareSummary.active}
+            managedShareViewsTotal={shareSummary.views}
+            expiringSoonShareLinksCount={shareSummary.expiring}
+            topSharedPhotoName={shareSummary.top}
             homeDiagnostics={homeDiagnostics}
             momentsStats={momentsStats}
             onJumpRecentUploads={jumpToRecentUploads}

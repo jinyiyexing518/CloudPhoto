@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { Photo } from "../../services/photoApi";
-import { reverseGeocode } from "../../utils/geocode";
+import { reportLazyBoundaryFailure } from "../../pwa/deploymentRecovery";
+import { getAuthGeneration } from "../../services/http";
 import { readGpsCoordinates } from "../../utils/gpsCoordinates";
 
 function workspaceForPhoto(name: string): string {
@@ -27,43 +28,33 @@ export function usePhotoLocationAddress(photo: Photo | null): {
   }>({ identity: "", address: null, loading: false, status: "missing-coordinates" });
 
   useEffect(() => {
-    const controller = new AbortController();
-    setResult({
-      identity,
-      address: null,
-      loading: hasCoordinates,
-      status: hasCoordinates ? "loading" : "missing-coordinates",
-    });
     if (!hasCoordinates) {
-      return () => controller.abort();
+      setResult(current => current.identity === "" ? current : {
+        identity: "", address: null, loading: false, status: "missing-coordinates",
+      });
+      return;
     }
-
-    void reverseGeocode(lat, lon, {
-      signal: controller.signal,
-      workspace: workspaceForPhoto(photoName),
-    }).then(
-      (value) => {
-        if (!controller.signal.aborted) {
-          setResult({
-            identity,
-            address: value,
-            loading: false,
-            status: value ? "resolved" : "unavailable",
-          });
-        }
-      },
-      (error: unknown) => {
-        if (!controller.signal.aborted && !(error instanceof Error && error.name === "AbortError")) {
-          setResult({ identity, address: null, loading: false, status: "unavailable" });
-        }
-      },
-    ).finally(() => {
-      if (!controller.signal.aborted) {
-        setResult((current) => current.identity === identity
-          ? { ...current, loading: false }
-          : current);
+    const generation = getAuthGeneration();
+    const controller = new AbortController();
+    const isCurrent = () => !controller.signal.aborted && generation === getAuthGeneration();
+    const resolve = async () => {
+      try {
+        const { reverseGeocode } = await import("../../utils/geocode");
+        if (!isCurrent()) return;
+        const value = await reverseGeocode(lat, lon, {
+          signal: controller.signal,
+          workspace: workspaceForPhoto(photoName),
+        });
+        if (!isCurrent()) return;
+        setResult({ identity, address: value, loading: false, status: value ? "resolved" : "unavailable" });
+      } catch (error) {
+        if (!isCurrent()) return;
+        reportLazyBoundaryFailure(error);
+        setResult({ identity, address: null, loading: false, status: "unavailable" });
       }
-    });
+    };
+    setResult({ identity, address: null, loading: true, status: "loading" });
+    void resolve();
     return () => controller.abort(new DOMException("Photo changed", "AbortError"));
   }, [hasCoordinates, identity, lat, lon, photoName]);
 

@@ -16,7 +16,7 @@
  *   loading       — lazy (default) | eager
  */
 import { useEffect, useState } from "react";
-import { fallbackMediaSource, getPreferredMediaUrl } from "../../services/mediaRoute";
+import { fallbackMediaSource, getPreferredMediaUrl, withCoverRequestState } from "../../services/mediaRoute";
 import {
   isLowInformationVideoCoverImage,
   markVideoCoverBroken,
@@ -81,7 +81,7 @@ export default function MediaThumb({
   }
 
   const derivativeSources = selectGridMediaSources({ thumbnailUrl, previewUrl })
-    .map(getPreferredMediaUrl);
+    .map(source => withCoverRequestState(getPreferredMediaUrl(source)));
   const imageSources = derivativeSources;
 
   if (!isVideo) {

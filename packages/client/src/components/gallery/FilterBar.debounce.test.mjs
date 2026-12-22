@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { createFilterNameDebouncer } from "./filterNameDebounce.ts";
+import { countActiveFilters, emptyFilter } from "./filterState.ts";
 
 const filterBarSource = readFileSync(new URL("./FilterBar.tsx", import.meta.url), "utf8");
 const authenticatedAppSource = readFileSync(
@@ -13,18 +14,12 @@ const workspaceSidebarSource = readFileSync(
   "utf8",
 );
 
-const emptyFilter = {
-  name: "",
-  subject: "",
-  uploader: "",
-  dateFrom: "",
-  dateTo: "",
-  favoriteOnly: false,
-  missingSubjectOnly: false,
-  uncategorizedOnly: false,
-  noGpsOnly: false,
-  folder: "",
-};
+test("folder-only filtering is clearable and a date range counts as one filter", () => {
+  const folder = { ...emptyFilter, folder: "夏天" };
+  assert.equal(countActiveFilters(folder), 1);
+  assert.equal(countActiveFilters({ ...folder, dateFrom: "2026-06-01", dateTo: "2026-08-31" }), 2);
+  assert.equal(countActiveFilters({ ...folder, folder: "" }), 0);
+});
 
 class FakeScheduler {
   now = 0;

@@ -91,15 +91,6 @@ function checkAuthenticatedStyleBoundary() {
   const authenticatedCss = readFileSync(authenticatedCssPath, "utf8");
   const authenticatedApp = readFileSync(authenticatedAppPath, "utf8");
   const authPage = readFileSync(authPagePath, "utf8");
-  const authStart = "/* ===== Auth Page ===== */";
-  const entryAuthEnd = "/* ===== End Auth Page ===== */";
-  const workspaceAuthEnd = "/* ============================================================";
-  const extractAuthStyles = (source, endMarker, path) => {
-    const start = source.indexOf(authStart);
-    const end = source.indexOf(endMarker, start + authStart.length);
-    if (start < 0 || end < 0) fail(path, "cannot locate the complete auth style section");
-    return source.slice(start, end).replace(/\s+/g, " ").trim();
-  };
   if (!authenticatedApp.includes('import "./authenticated.css";')) {
     fail(authenticatedAppPath, "authenticated workspace must import its deferred stylesheet");
   }
@@ -118,12 +109,7 @@ function checkAuthenticatedStyleBoundary() {
   for (const selector of [".auth-page", ".app-splash", ".error-boundary-card"]) {
     if (!entryCss.includes(selector)) fail(entryCssPath, `missing login-shell selector ${selector}`);
   }
-  if (
-    extractAuthStyles(entryCss, entryAuthEnd, entryCssPath)
-    !== extractAuthStyles(authenticatedCss, workspaceAuthEnd, authenticatedCssPath)
-  ) {
-    fail(entryCssPath, "auth styles must remain identical before and after workspace CSS loads");
-  }
+  checkAuthStyleOwnership(entryCss, authenticatedCss, authenticatedCssPath);
   for (const selector of [".app-header", ".photo-grid", ".workspace-sidebar"]) {
     if (entryCss.includes(selector)) fail(entryCssPath, `workspace selector ${selector} leaked into login CSS`);
     if (!authenticatedCss.includes(selector)) {
@@ -156,6 +142,14 @@ function pngDimensions(configPath, path) {
     return inspectPng(readFileSync(path));
   } catch (error) {
     fail(configPath, `cannot decode ${basename(path)}: ${error.message}`);
+  }
+}
+
+function checkAuthStyleOwnership(entry, workspace, path) {
+  for (const selector of [".auth-page", ".auth-shell", ".auth-brand", ".auth-tab", ".auth-form", ".auth-submit", ".auth-password-toggle"]) {
+    if (!entry.includes(selector) || workspace.includes(selector)) {
+      fail(path, `${selector} must be owned only by the always-loaded login stylesheet`);
+    }
   }
 }
 
@@ -381,12 +375,17 @@ function checkHashedAssets(configPath) {
     fail(configPath, "built assets must contain one deferred AuthenticatedApp chunk");
   }
   const authenticatedAppBytes = readFileSync(authenticatedAppChunks[0]);
-  if (authenticatedAppBytes.length > 157_800) {
-    fail(configPath, "deferred AuthenticatedApp chunk must stay at or below 157,800 B");
+  if (authenticatedAppBytes.length > 151_000) {
+    fail(configPath, "deferred AuthenticatedApp chunk must stay at or below 151,000 B");
   }
-  if (gzipSync(authenticatedAppBytes).length > 50_500) {
-    fail(configPath, "deferred AuthenticatedApp chunk must stay at or below 50,500 B gzip");
+  if (gzipSync(authenticatedAppBytes).length > 49_500) {
+    fail(configPath, "deferred AuthenticatedApp chunk must stay at or below 49,500 B gzip");
   }
+  const photoToolChunks = ["FilterBar", "LocationSearchPanel", "geocode"].map(name => {
+    const chunks = currentAssets.filter(asset => basename(asset).startsWith(`${name}-`) && asset.endsWith(".js"));
+    if (chunks.length !== 1) fail(configPath, `built assets must contain one deferred ${name} chunk`);
+    return chunks[0];
+  });
   const registerFormChunks = currentAssets.filter((asset) =>
     /^RegisterForm-[A-Za-z0-9_-]{8,}\.js$/.test(basename(asset))
   );
@@ -467,6 +466,7 @@ function checkHashedAssets(configPath) {
   }
   const entryStyles = readFileSync(entryStylesheets[0], "utf8");
   const authenticatedStyles = readFileSync(authenticatedStylesheets[0], "utf8");
+  checkAuthStyleOwnership(entryStyles, authenticatedStyles, configPath);
   const entryScript = readFileSync(entryScripts[0], "utf8");
   const pwaInstallEntryScript = readFileSync(pwaInstallEntryChunks[0], "utf8");
   const builtJavaScript = currentAssets
@@ -592,6 +592,7 @@ function checkHashedAssets(configPath) {
     fail(configPath, "deferred WhatsNewPopup chunk must not be downloaded by the precache");
   }
   for (const asset of [
+    ...photoToolChunks,
     ...uploadApiChunks,
     ...uploadQueueChunks,
     ...uploadRetryChunks,

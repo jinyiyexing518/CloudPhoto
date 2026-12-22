@@ -22,7 +22,7 @@ test("gallery reports rename, time, and location through a finally-cleared mutat
   assert.match(gallery, /if \(batchMutationActive\) return null;/);
   assert.match(handler(gallery, "handleBatchRename", "handleBatchSetTakenAt"), /executeBatchMutation\("rename"/);
   assert.match(handler(gallery, "handleBatchSetTakenAt", "handleBatchSetGps"), /executeBatchMutation\("time"/);
-  assert.match(handler(gallery, "handleBatchSetGps", "handleDownload"), /executeBatchMutation\("location"/);
+  assert.match(handler(gallery, "handleBatchSetGps", "handleCopyImage"), /executeBatchMutation\("location"/);
   assert.match(gallery, /runBatchMutationBoundary\([\s\S]*onEvent:[\s\S]*onBatchMutationChange/);
 });
 

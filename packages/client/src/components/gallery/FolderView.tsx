@@ -5,7 +5,6 @@ import {
   updatePhotoSubject,
   renamePhoto as apiRenamePhoto,
   downloadPhotoApi,
-  preloadPhotoDownload,
   createPhotoShareLink,
   createFolderShareLink,
   recordMomentViewApi,
@@ -14,7 +13,6 @@ import {
   updatePhotoTakenAt,
   updatePhotoGps,
   fetchMotionVideoBlob,
-  getViewerSrc,
 } from "../../services/photoApi";
 import { GALLERY_EAGER_MEDIA_COUNT } from "@cloudphoto/algorithm";
 import {
@@ -23,7 +21,9 @@ import {
   isRecentShareLinksContextCurrent,
 } from "../../services/share/shareLinksStore";
 import { reportLazyBoundaryFailure } from "../../pwa/deploymentRecovery";
-import EditIcon from "../shared/EditIcon";
+import PhotoIcon from "../shared/PhotoIcon";
+import { ViewerActions, ViewerImage } from "./PhotoViewer";
+import { getPhotoDisplayName } from "./photoCardAccessibility";
 import { copyText } from "../../services/share/clipboard";
 import {
   fallbackMediaSource,
@@ -44,7 +44,7 @@ import {
   getLocalCalendarDateKey,
 } from "../../utils/dateFormat";
 import PhotoTimeEditDialog from "../shared/PhotoTimeEditDialog";
-import LocationSearchPanel from "../shared/LocationSearchPanel";
+import LocationSearchPanel from "../shared/LazyLocationSearchPanel";
 import BatchOperationsBar from "../shared/BatchOperationsBar";
 import { usePhotoLocationAddress } from "./usePhotoLocationAddress";
 import { type VoiceTransferState } from "../../transfer/voiceTransferState";
@@ -210,7 +210,7 @@ function FolderCard({
     >
       {editing ? (
         <>
-          <div className="folder-card-icon">{hasSubFolders ? "📂" : "📁"}</div>
+          <div className="folder-card-icon"><PhotoIcon name={hasSubFolders ? "folderOpen" : "folder"} /></div>
           <input
             autoFocus
             className="folder-card-rename-input"
@@ -236,7 +236,7 @@ function FolderCard({
           onClick={onClick}
         >
           <span className="folder-card-icon" aria-hidden="true">
-            {hasSubFolders ? "📂" : "📁"}
+            <PhotoIcon name={hasSubFolders ? "folderOpen" : "folder"} />
           </span>
           <span className="folder-card-name">{displayName}</span>
           <span className="folder-card-count">{count} 张</span>
@@ -256,7 +256,7 @@ function FolderCard({
             setEditing(true);
           }}
         >
-          <EditIcon />
+          <PhotoIcon name="edit" />
         </button>
       )}
       {onDelete && !editing && (
@@ -271,7 +271,7 @@ function FolderCard({
             if (!interactionDisabled) onDelete();
           }}
         >
-          <span aria-hidden="true">🗑︎</span>
+          <PhotoIcon name="trash" />
         </button>
       )}
     </div>
@@ -703,7 +703,7 @@ export default function FolderView({
             </button>
             {currentPath !== null && (
               <button className="folder-share-btn" onClick={() => setShowShareFolderDialog(true)} disabled={sharingFolder || mutationBusy}>
-                {sharingFolder ? "创建中…" : "🔗 分享当前文件夹"}
+                <PhotoIcon name="share" />{sharingFolder ? "创建中…" : "分享当前文件夹"}
               </button>
             )}
           </>
@@ -974,7 +974,6 @@ function FolderContent({
         : current);
     },
   });
-  const [modalImageLoaded, setModalImageLoaded] = useState(false);
 
   const openVideoPlaybackSession = useCallback((photo: Photo) => {
     if (!photo.contentType?.startsWith("video/")) {
@@ -995,15 +994,6 @@ function FolderContent({
     if (!selectedPhoto) closeVideo();
   }, [closeVideo, selectedPhoto]);
 
-  useEffect(() => {
-    if (!selectedPhoto || selectedPhoto.contentType?.startsWith("video/")) return;
-    const filename = selectedPhoto.originalName
-      || (selectedPhoto.name.split("/").pop() ?? selectedPhoto.name).replace(/^\d+-/, "");
-    const timerId = window.setTimeout(() => {
-      void preloadPhotoDownload(selectedPhoto.name, filename).catch(() => undefined);
-    }, 250);
-    return () => window.clearTimeout(timerId);
-  }, [selectedPhoto?.name, selectedPhoto?.originalName]);
   const [editingSubject, setEditingSubject] = useState(false);
   const [subjectInput, setSubjectInput] = useState("");
   const [savingSubject, setSavingSubject] = useState(false);
@@ -1166,7 +1156,6 @@ function FolderContent({
     setVoiceError(null);
     setMotionVideoUrl((prev) => { if (prev) URL.revokeObjectURL(prev); return null; });
     setMotionVideoLoading(false);
-    setModalImageLoaded(false);
     setGifViewerSrc("");
   }, [invalidateGpsSave, openVideoPlaybackSession, trackPhotoView]);
 
@@ -1380,8 +1369,10 @@ function FolderContent({
     try {
       await updatePhotoSubject(selectedPhoto.name, subjectInput.trim(), userName);
       onSubjectUpdate(selectedPhoto.name, subjectInput.trim());
-      setSelectedPhoto({ ...selectedPhoto, subject: subjectInput.trim() });
+      setSelectedPhoto(current => current?.name === selectedPhoto.name ? { ...current, subject: subjectInput.trim() } : current);
       setEditingSubject(false);
+    } catch {
+      showToast("更新主题失败，请重试", "error");
     } finally {
       setSavingSubject(false);
     }
@@ -1396,8 +1387,10 @@ function FolderContent({
     try {
       await apiRenamePhoto(selectedPhoto.name, finalName, userName);
       onRenamePhoto(selectedPhoto.name, finalName);
-      setSelectedPhoto({ ...selectedPhoto, originalName: finalName });
+      setSelectedPhoto(current => current?.name === selectedPhoto.name ? { ...current, originalName: finalName } : current);
       setEditingName(false);
+    } catch {
+      showToast("重命名失败，请重试", "error");
     } finally {
       setSavingName(false);
     }
@@ -1410,7 +1403,7 @@ function FolderContent({
       const iso = new Date(isoStr).toISOString();
       await updatePhotoTakenAt(selectedPhoto.name, iso, userName);
       onTakenAtUpdate?.(selectedPhoto.name, iso);
-      setSelectedPhoto({ ...selectedPhoto, takenAt: iso });
+      setSelectedPhoto(current => current?.name === selectedPhoto.name ? { ...current, takenAt: iso } : current);
       setEditingTakenAt(false);
     } catch {
       showToast("更新拍摄时间失败", "error");
@@ -1449,9 +1442,10 @@ function FolderContent({
     if (!selectedPhoto) return;
     setDownloading(true);
     try {
-      const filename = selectedPhoto.originalName
-        || (selectedPhoto.name.split("/").pop() ?? selectedPhoto.name).replace(/^\d+-/, "");
+      const filename = getPhotoDisplayName(selectedPhoto.name, selectedPhoto.originalName);
       await downloadPhotoApi(selectedPhoto.name, filename);
+    } catch {
+      showToast("下载失败，请重试", "error");
     } finally {
       setDownloading(false);
     }
@@ -1498,10 +1492,10 @@ function FolderContent({
 
   const handleModalFavoriteToggle = async () => {
     if (!selectedPhoto) return;
-    const next = !selectedPhoto.favorite;
-    const ok = await onToggleFavorite(selectedPhoto.name, next);
-    if (ok) {
-      setSelectedPhoto({ ...selectedPhoto, favorite: next });
+    const { name, favorite } = selectedPhoto;
+    const next = !favorite;
+    if (await onToggleFavorite(name, next)) {
+      setSelectedPhoto(current => current?.name === name ? { ...current, favorite: next } : current);
     }
   };
 
@@ -1607,11 +1601,7 @@ function FolderContent({
     e.target.value = "";
   };
 
-  const displayName = (p: Photo) => {
-    if (p.originalName) return p.originalName;
-    const basename = p.name.split("/").pop() ?? p.name;
-    return basename.replace(/^\d+-/, "");
-  };
+  const displayName = (p: Photo) => getPhotoDisplayName(p.name, p.originalName);
   const selectedVideoPoster = selectedPhoto?.thumbnailUrl ?? selectedPhoto?.previewUrl;
   const selectedVideoRender = selectedPhoto
     && videoSession?.photoName === selectedPhoto.name
@@ -1758,43 +1748,39 @@ function FolderContent({
         ))}
 
         {/* Upload group */}
-        <div className="folder-upload-group">
+        <div className={`folder-upload-group${!subFolders.length && !directPhotos.length ? " folder-upload-group--empty" : ""}`}>
           <input
             className="folder-upload-subject"
             type="text"
+            aria-label="上传照片的主题（可选）"
             placeholder="主题（可选）"
             value={uploadSubject}
             onChange={(e) => setUploadSubject(e.target.value)}
             maxLength={80}
             disabled={batchMutationBusy}
           />
-          <div
+          <button
+            type="button"
             className={`folder-upload-card${anyUploading ? " folder-upload-card--loading" : ""}`}
-            onClick={() => !anyUploading && !batchMutationBusy && inputRef.current?.click()}
+            onClick={() => inputRef.current?.click()}
             title="上传原图到当前文件夹"
-            role="button"
-            aria-disabled={anyUploading || batchMutationBusy}
+            disabled={anyUploading || batchMutationBusy}
           >
             {isMyUpload && uploadProgress ? (
               <>
-                <span className="folder-upload-icon">⏳</span>
+                <span className="loading-spinner" aria-hidden="true" />
                 <span className="folder-upload-label">{uploadProgress.filesSettled}/{uploadProgress.filesTotal}</span>
               </>
             ) : (
               <>
-                <span className="folder-upload-icon">{anyUploading ? "⏳" : "+"}</span>
-                <span className="folder-upload-label">添加原图</span>
+                <span className="folder-upload-icon" aria-hidden="true">+</span>
+                <span className="folder-upload-label">{anyUploading ? "上传中…" : "添加原图"}</span>
+                {!subFolders.length && !directPhotos.length && <span>选择照片或视频，也可以拖放文件</span>}
               </>
             )}
-            <input ref={inputRef} type="file" accept="image/*,video/*" multiple style={{ display: "none" }} onChange={handleFiles} disabled={batchMutationBusy} />
-          </div>
+          </button>
+          <input ref={inputRef} type="file" accept="image/*,video/*" multiple hidden onChange={handleFiles} disabled={batchMutationBusy} />
         </div>
-
-        {subFolders.length === 0 && directPhotos.length === 0 && (
-          <div className="empty-gallery" style={{ gridColumn: "1 / -1" }}>
-            空文件夹 — 上传照片或创建子文件夹
-          </div>
-        )}
       </div>
 
       {/* Show-more row: visible when photos are capped and not in select mode */}
@@ -1830,6 +1816,13 @@ function FolderContent({
                 if (dx > 0 && selectedIdx > 0) navigateToPhoto(selectedIdx - 1, directPhotos);
               }}
             >
+              <button ref={viewerCloseButtonRef} type="button" className="modal-close" onClick={closeViewer}
+                aria-label="关闭照片详情" title="关闭 (Esc)">
+                <PhotoIcon name="close" />
+              </button>
+              {selectedIdx !== null && (
+                <span className="modal-nav-counter">{selectedIdx + 1} / {directPhotos.length}</span>
+              )}
               {/* Prev / Next navigation */}
               {selectedIdx !== null && selectedIdx > 0 && (
                 <button
@@ -1839,7 +1832,7 @@ function FolderContent({
                   aria-label="上一张"
                   title="上一张 (←)"
                 >
-                  ‹
+                  <PhotoIcon name="previous" />
                 </button>
               )}
               {selectedIdx !== null && selectedIdx < directPhotos.length - 1 && (
@@ -1850,7 +1843,7 @@ function FolderContent({
                   aria-label="下一张"
                   title="下一张 (→)"
                 >
-                  ›
+                  <PhotoIcon name="next" />
                 </button>
               )}
               {selectedPhoto.contentType?.startsWith("video/") ? (
@@ -1956,64 +1949,22 @@ function FolderContent({
                   </span>
                 </>
               ) : (
-                <>
-                  {/* A cached derivative stays visible while the 2048px preview loads. */}
-                  {!modalImageLoaded && (selectedPhoto.thumbnailUrl ?? selectedPhoto.previewUrl) && (
-                    <img
-                      src={getPreferredMediaUrl(selectedPhoto.thumbnailUrl ?? selectedPhoto.previewUrl!)}
-                      alt=""
-                      aria-hidden="true"
-                      className="modal-image modal-image--placeholder"
-                      onError={(event) => {
-                        fallbackMediaSource(event.currentTarget, [selectedPhoto.thumbnailUrl, selectedPhoto.previewUrl]);
-                      }}
-                    />
-                  )}
-                  {/* Spinner only when there is no thumbnail to show */}
-                  {!modalImageLoaded && !selectedPhoto.thumbnailUrl && !selectedPhoto.previewUrl && <div className="modal-image-spinner" />}
-                  <img
-                    src={getViewerSrc(selectedPhoto)}
-                    fetchPriority="high"
-                    alt={displayName(selectedPhoto)}
-                    className={`modal-image${modalImageLoaded ? " modal-image--fadein" : " modal-image--loading"}`}
-                    onClick={() => setShowOriginalPreview(true)}
-                    title="点击预览原图"
-                    onLoad={() => setModalImageLoaded(true)}
-                    onError={(event) => {
-                      fallbackMediaSource(event.currentTarget, [
-                        getViewerSrc(selectedPhoto),
-                        selectedPhoto.previewUrl,
-                        selectedPhoto.thumbnailUrl,
-                        selectedPhoto.url,
-                      ]);
-                    }}
-                  />
-                </>
+                <ViewerImage key={selectedPhoto.name} photo={selectedPhoto} onPreview={() => setShowOriginalPreview(true)} />
               )}
               {directPhotos.length > 1 && (
                 <div className="modal-nav-hint">← → 切换 · Esc 关闭</div>
               )}
             </div>
-            <button
-              ref={viewerCloseButtonRef}
-              type="button"
-              className="modal-close"
-              onClick={closeViewer}
-              aria-label="关闭照片详情"
-              title="关闭 (Esc)"
-            >✕</button>
-            {selectedIdx !== null && (
-              <span className="modal-nav-counter">{selectedIdx + 1} / {directPhotos.length}</span>
-            )}
             <div className="modal-info">
 
               {/* Filename row with rename */}
               <div className="modal-info-row">
                 {editingName ? (
-                  <span className="modal-subject-cell" style={{ flex: 1 }}>
+                  <span className="modal-subject-cell">
                     <input
                       autoFocus
                       className="modal-subject-input"
+                      aria-label="照片名称"
                       value={nameInput}
                       onChange={(e) => setNameInput(e.target.value)}
                       onKeyDown={(e) => {
@@ -2035,55 +1986,27 @@ function FolderContent({
                     <span className="modal-filename-text" title={displayName(selectedPhoto)}>
                       {displayName(selectedPhoto)}
                     </span>
-                    <button className="modal-rename-btn" title="重命名" onClick={() => setEditingName(true)}><EditIcon /> 重命名</button>
+                    <button className="modal-rename-btn" title="重命名" onClick={() => setEditingName(true)}><PhotoIcon name="edit" />重命名</button>
                   </span>
                 )}
                 <span className="modal-size">{formatSize(selectedPhoto.size)}</span>
               </div>
 
-              <div className="modal-action-strip">
-                <button
-                  className="modal-action-btn"
-                  onClick={() => void handleDownload()}
-                  disabled={downloading}
-                >
-                  {downloading ? "⏳" : "⬇"} 下载
-                </button>
-                <button
-                  className={`modal-action-btn${selectedPhoto.favorite ? " modal-action-btn--active" : ""}`}
-                  onClick={() => void handleModalFavoriteToggle()}
-                >
-                  {selectedPhoto.favorite ? "❤" : "♡"} 收藏
-                </button>
-                <button
-                  className={`modal-action-btn${showSharePanel ? " modal-action-btn--active" : ""}`}
-                  onClick={() => setShowSharePanel((v) => !v)}
-                >
-                  🔗 分享
-                </button>
-                <button
-                  className={`modal-action-btn${showMovePanel ? " modal-action-btn--active" : ""}`}
-                  onClick={() => setShowMovePanel((v) => !v)}
-                >
-                  📁 移动
-                </button>
-                {!selectedPhoto.contentType?.startsWith("video/") && !selectedPhoto.isAnimated && selectedPhoto.contentType !== "image/gif" && (
-                  <button
-                    className="modal-action-btn"
-                    onClick={() => setShowOriginalPreview(true)}
-                  >
-                    🔍 预览
-                  </button>
-                )}
-                <button
-                  className={`modal-action-btn${showVoicePanel ? " modal-action-btn--active" : ""}${voiceState === "recording" ? " modal-action-btn--recording" : ""}`}
-                  onClick={() => setShowVoicePanel((v) => !v)}
-                  disabled={voiceState === "uploading"}
-                >
-                  {voiceState === "recording" ? "🔴 录音中" : selectedPhoto.voiceMemoUrl ? "🎤 备注✓" : "🎤 语音"}
-                </button>
-                <button className="modal-action-btn modal-action-btn--danger" onClick={handleModalDelete}>🗑 删除</button>
-              </div>
+              <ViewerActions
+                photo={selectedPhoto}
+                downloading={downloading}
+                shareOpen={showSharePanel}
+                moveOpen={showMovePanel}
+                voiceOpen={showVoicePanel}
+                voiceState={voiceState}
+                onDownload={handleDownload}
+                onFavorite={handleModalFavoriteToggle}
+                onShare={() => setShowSharePanel((v) => !v)}
+                onMove={() => setShowMovePanel((v) => !v)}
+                onPreview={() => setShowOriginalPreview(true)}
+                onVoice={() => setShowVoicePanel((v) => !v)}
+                onDelete={handleModalDelete}
+              />
 
               {showSharePanel && (
                 <div className="modal-panel-box">
@@ -2169,8 +2092,8 @@ function FolderContent({
                     </>
                   ) : (
                     <>
-                      <span>{selectedPhoto.subject || <em className="modal-empty">无</em>}</span>
-                      <button type="button" className="modal-edit-btn" onClick={() => setEditingSubject(true)} aria-label="编辑主题"><EditIcon /></button>
+                      <span>{selectedPhoto.subject || <em className="modal-empty">未填写</em>}</span>
+                      <button type="button" className="modal-edit-btn" onClick={() => setEditingSubject(true)} aria-label="编辑主题"><PhotoIcon name="edit" /></button>
                     </>
                   )}
                 </span>
@@ -2204,7 +2127,7 @@ function FolderContent({
                   ) : (
                     <>
                       <span>{selectedPhoto.folder || UNCATEGORIZED}</span>
-                      <button type="button" className="modal-edit-btn" aria-label="移动到其他文件夹" title="移动到其他文件夹" onClick={() => setShowMovePanel(true)}>→</button>
+                      <button type="button" className="modal-edit-btn" aria-label="移动到其他文件夹" title="移动到其他文件夹" onClick={() => setShowMovePanel(true)}><PhotoIcon name="move" /></button>
                     </>
                   )}
                 </span>
@@ -2212,7 +2135,7 @@ function FolderContent({
                 <span className="modal-detail-label">拍摄时间</span>
                 <span className="modal-detail-value modal-subject-cell">
                   <span>{selectedPhoto.takenAt ? formatDate(selectedPhoto.takenAt) : <em className="modal-empty">未记录</em>}</span>
-                  <button type="button" className="modal-edit-btn" onClick={() => setEditingTakenAt(true)} aria-label="修改拍摄时间"><EditIcon /></button>
+                  <button type="button" className="modal-edit-btn" onClick={() => setEditingTakenAt(true)} aria-label="修改拍摄时间"><PhotoIcon name="edit" /></button>
                 </span>
                 {editingTakenAt && (
                   <PhotoTimeEditDialog
@@ -2244,7 +2167,7 @@ function FolderContent({
                   <>
                     <span className="modal-detail-label">位置</span>
                     <span className="modal-detail-value" style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-                      <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                      <span className="modal-location-controls">
                         <span>
                           {geoLoading
                             ? "正在定位..."
@@ -2259,7 +2182,7 @@ function FolderContent({
                           className="modal-edit-btn"
                           aria-label="在 Google 地图中查看"
                           title="在 Google 地图中查看"
-                        >🗺</a>
+                        ><PhotoIcon name="map" /></a>
                         <button
                           ref={gpsEditButtonRef}
                           type="button"
@@ -2267,7 +2190,7 @@ function FolderContent({
                           aria-label={editingGps ? "关闭位置搜索" : "修改位置"}
                           title={editingGps ? "关闭位置搜索" : "修改位置"}
                           onClick={() => setEditingGps((v) => !v)}
-                        >{editingGps ? "✕" : <EditIcon />}</button>
+                        ><PhotoIcon name={editingGps ? "close" : "edit"} /></button>
                       </span>
                       {editingGps && (
                         <LocationSearchPanel
@@ -2285,7 +2208,7 @@ function FolderContent({
                   <>
                     <span className="modal-detail-label">位置</span>
                     <span className="modal-detail-value" style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-                      <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                      <span className="modal-location-controls">
                         <em className="modal-empty">未记录</em>
                         <button
                           ref={gpsEditButtonRef}

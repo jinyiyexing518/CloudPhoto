@@ -6,6 +6,7 @@ import {
   useLayoutEffect,
   type MouseEvent as ReactMouseEvent,
 } from "react";
+import PhotoIcon from "../../shared/PhotoIcon";
 import {
   accessWorkspaceFabStorage,
   clampWorkspaceFabPosition,
@@ -229,10 +230,9 @@ export default function WorkspaceFab({
     >
       <div id="workspace-fab-actions" className="workspace-fab-actions">
         <button ref={compactFirstActionRef} className="workspace-fab-pill" onClick={openSidebarFromFab}>
-          <span className="workspace-fab-icon">{activeTab === "timeline" ? "⚙" : "✦"}</span>
+          <span className="workspace-fab-icon"><PhotoIcon name={activeTab === "timeline" ? "filter" : "moments"} /></span>
           <span className="workspace-fab-copy">
             <strong>{activeTab === "timeline" ? "筛选与整理" : "片段洞察"}</strong>
-            <em>{activeTab === "timeline" ? "打开时间线侧栏" : "打开重要片段侧栏"}</em>
           </span>
           {filterCount > 0 && (
             <span className="workspace-fab-filter-badge" title={`${filterCount}个筛选条件已激活`}>
@@ -242,10 +242,10 @@ export default function WorkspaceFab({
         </button>
         <div className="workspace-fab-chip-group">
           <button ref={primaryChipRef} className="workspace-fab-chip" onClick={() => runCompactAction(onPrimaryChipClick, primaryChipRef, activeTab === "timeline")}>
-            {activeTab === "timeline" ? <span style={{ lineHeight: 1.2 }}>最近<br />上传</span> : <span style={{ lineHeight: 1.2 }}>分享<br />管理</span>}
+            {activeTab === "timeline" ? "最近上传" : "分享管理"}
           </button>
           <button ref={secondaryChipRef} className="workspace-fab-chip workspace-fab-chip--secondary" onClick={() => runCompactAction(onSecondaryChipClick, secondaryChipRef, activeTab === "timeline")}>
-            {activeTab === "timeline" ? <span style={{ lineHeight: 1.2 }}>去<br />整理</span> : <span style={{ lineHeight: 1.2 }}>看<br />诊断</span>}
+            {activeTab === "timeline" ? "去整理" : "看诊断"}
           </button>
         </div>
       </div>
@@ -258,7 +258,7 @@ export default function WorkspaceFab({
         aria-label={compactExpanded ? "收起快捷操作" : "展开快捷操作"}
         onClick={() => setCompactExpanded((expanded) => !expanded)}
       >
-        <span aria-hidden="true">{compactExpanded ? "×" : "⋮"}</span>
+        <PhotoIcon name={compactExpanded ? "close" : "filter"} />
       </button>
     </div>
   );

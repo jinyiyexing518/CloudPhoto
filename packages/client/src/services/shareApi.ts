@@ -97,7 +97,7 @@ export async function createFolderShareLink(
 }
 
 export async function listManagedShareLinks(
-  options?: { status?: "all" | "active" | "revoked" | "expired"; q?: string },
+  options?: { status?: "all" | "active" | "revoked" | "expired"; q?: string; signal?: AbortSignal },
 ): Promise<ManagedShareLink[]> {
   const params = new URLSearchParams();
   if (options?.status && options.status !== "all") params.set("status", options.status);
@@ -105,7 +105,7 @@ export async function listManagedShareLinks(
   const qs = params.toString();
   const response = await fetchWithTimeout(
     `${API_BASE}/photos/share/links${qs ? `?${qs}` : ""}`,
-    { headers: authHeaders() },
+    { headers: authHeaders(), signal: options?.signal },
   );
   if (!response.ok) {
     const err = await response.json().catch(() => ({})) as { error?: string };

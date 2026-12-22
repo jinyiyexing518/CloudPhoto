@@ -49,6 +49,7 @@ const videoCoverRepairPolicy = read("packages/client/src/services/videoCoverRepa
 const renderPolicy = read("packages/algorithm/src/render.ts");
 const gallery = read("packages/client/src/components/gallery/PhotoGallery.tsx");
 const folder = read("packages/client/src/components/gallery/FolderView.tsx");
+const viewer = read("packages/client/src/components/gallery/PhotoViewer.tsx");
 const photoCard = read("packages/client/src/components/gallery/PhotoCard.tsx");
 const mediaThumb = read("packages/client/src/components/shared/MediaThumb.tsx");
 const autoStory = read("packages/client/src/components/auto-story/AutoStory.tsx");
@@ -109,7 +110,10 @@ requireText(
   "deferred gallery import",
 );
 requireText(app, "const PhotoGallery = lazy(loadPhotoGallery);", "lazy gallery component");
-requireText(app, "void loadPhotoGallery();", "authenticated gallery preload");
+requireText(app, 'if (activeTab !== "moments" || !photoListComplete || !hasPhotos', "share stats only for populated Moments");
+requireText(app, 'activeTab !== "timeline" && (!timelineMounted || !photoListComplete)', "no hidden timeline on other cold starts");
+requireText(app, 'if (hasPhotos && !photoListComplete && (activeTab === "timeline" || activeTab === "moments"))', "gallery prewarm during visible pagination");
+requireText(app, "void loadPhotoGallery().catch(reportLazyBoundaryFailure)", "guarded gallery preload");
 requireText(app, "正在加载照片视图…", "gallery chunk loading state");
 requireText(app, "function PhotoGridSkeleton(", "photo-grid skeleton loading surface");
 requireText(
@@ -635,7 +639,7 @@ requireText(
 );
 requireText(
   app,
-  'activeTab === "timeline" && photoListComplete && (',
+  'activeTab === "timeline" && photoListComplete && hasPhotos && (',
   "complete-only timeline filters",
 );
 assert(
@@ -1012,11 +1016,8 @@ for (const [name, source] of [["timeline playback", gallery], ["folder playback"
   requireText(source, "{...videoEventHandlers}", `${name} shared media event wiring`);
   assert(!source.includes("fallbackVideoPlaybackSession"), `${name} must not own fallback state`);
   requireText(source, "key={selectedVideoRender.key}", `${name} stable video element key`);
-  requireText(
-    source,
-    'if (!selectedPhoto || selectedPhoto.contentType?.startsWith("video/")) return;',
-    `${name} video startup must not compete with download-ticket prefetch`,
-  );
+  requireText(source, "<ViewerActions", `${name} uses intent-only download prewarming`);
+  assert(!source.includes("preloadPhotoDownload"), `${name} must not race playback with ticket requests`);
   assert(
     !source.includes('key={`${selectedVideoUrl}:${videoRetryKey}`}'),
     `${name} key must not contain a mutable source or retry counter`,
@@ -1095,8 +1096,9 @@ requireText(renderPolicy, "selectInitialViewerMediaSource", "pure viewer tier se
 assert(!renderPolicy.includes("VIEWER_PREVIEW_THRESHOLD_PX"), "initial viewer must not auto-select originals on high-DPR screens");
 requireText(photoApi, "selectInitialViewerMediaSource", "viewer tier policy reuse");
 requireText(photoApi, "getPreferredMediaUrl(", "viewer route refresh");
+requireText(viewer, 'fetchPriority="high"', "selected viewer image priority");
+requireText(viewer, "getViewerSrc(photo)", "shared viewer media tier");
 for (const source of [gallery, folder]) {
-  requireText(source, 'fetchPriority="high"', "selected viewer image priority");
   requireText(source, 'preload="auto"', "selected video body preload");
 }
 
@@ -1237,8 +1239,11 @@ requireText(
   "decoded-only cached cover completion",
 );
 requireText(photoCard, "gifUsesOriginal ? markImageLoaded : undefined", "GIF original deadline exemption");
-requireText(photoCard, "cf_cover=1", "bounded photo cover request marker");
-requireText(photoCard, "cf_cover_retry=", "photo cover retry request cache busting");
+requireText(media, "cf_cover=1", "bounded photo cover request marker");
+requireText(media, "cf_cover_retry=", "photo cover retry request cache busting");
+for (const source of [app, photoCard, mediaThumb, viewer]) {
+  requireText(source, "withCoverRequestState(", "consistent derivative request key");
+}
 requireText(photoCard, "selectGridRetrySources(", "intentional original cover retry fallback");
 requireText(
   photoCard,
@@ -1405,6 +1410,9 @@ assert(!gallery.includes("fetch(selectedPhoto.url)"), "clipboard must not bypass
 // Download clicks reuse a prewarmed ticket and immediately hand the preferred URL
 // to the browser. Blob bodies and route probes never sit on the click path.
 requireText(photoApi, "preloadPhotoDownload", "download ticket prewarm");
+requireText(viewer, "if (isVideo || downloading) return;", "skip ticket prewarm during video playback");
+requireText(viewer, "onPointerEnter={warmDownload} onFocus={warmDownload}", "download intent via mouse and keyboard");
+requireText(viewer, "void preloadPhotoDownload(photo.name, filename)", "download intent prewarm");
 requireText(photoApi, "DOWNLOAD_TICKET_CACHE_MAX", "bounded download ticket cache");
 requireText(photoApi, "subscribeToAuthChanges(() => downloadTicketCache.clear())", "auth changes discard stale download tickets");
 requireText(photoApi, "Date.now() + 50 * 60 * 1000", "unparseable SAS expiries use a conservative reuse deadline");
@@ -1412,7 +1420,7 @@ requireText(photoApi, 'params.set("filename", filename)', "download filename han
 requireText(photoApi, "getPreferredMediaUrl(ticket.url)", "native download preferred route");
 assert(!photoApi.includes("resolveMediaUrlWithFallback"), "download click must not wait for a HEAD preflight");
 for (const source of [gallery, folder]) {
-  requireText(source, "preloadPhotoDownload", "viewer download prewarm");
+  requireText(source, "<ViewerImage", "shared on-demand photo preview");
   assert(
     !source.includes('selectedPhoto.name.replace(/^\\d+-/, "")'),
     "legacy photos must derive download filenames from the Blob basename",

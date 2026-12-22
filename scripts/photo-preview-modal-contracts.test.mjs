@@ -202,12 +202,12 @@ test(
 <body>
   <div class="modal-overlay">
     <section class="modal-content" role="dialog" aria-modal="true" aria-label="照片详情：fixture.jpg">
-      <button class="modal-close" type="button" aria-label="关闭照片详情">✕</button>
-      <button class="modal-fullscreen-btn" type="button" aria-label="进入全屏">⛶</button>
-      <span class="modal-nav-counter">4 / 12</span>
-      <button class="modal-nav modal-nav--prev" type="button" aria-label="上一张">‹</button>
-      <button class="modal-nav modal-nav--next" type="button" aria-label="下一张">›</button>
       <div class="modal-image-pane">
+        <button class="modal-close" type="button" aria-label="关闭照片详情">✕</button>
+        <button class="modal-fullscreen-btn" type="button" aria-label="进入全屏">⛶</button>
+        <span class="modal-nav-counter">4 / 12</span>
+        <button class="modal-nav modal-nav--prev" type="button" aria-label="上一张">‹</button>
+        <button class="modal-nav modal-nav--next" type="button" aria-label="下一张">›</button>
         <img class="modal-image" src="${fixtureImage}" alt="Owned preview fixture">
       </div>
       <div class="modal-info">
@@ -431,11 +431,10 @@ test(
         );
         for (const control of geometry.controls) {
           inside(geometry.modal, control.bounds, `${label} ${control.className}`);
-        }
-        for (const nav of geometry.controls.filter(({ className }) =>
-          className.includes("modal-nav "))) {
-          assert(nav.bounds.width >= 44);
-          assert(nav.bounds.height >= 44);
+          if (!control.className.includes("modal-action-btn")) {
+            inside(geometry.pane, control.bounds, `${label} ${control.className} on media`);
+          }
+          assert(control.bounds.width >= 44 && control.bounds.height >= 44, `${label} ${control.className} hitbox`);
         }
       };
       for (const geometry of metrics) {

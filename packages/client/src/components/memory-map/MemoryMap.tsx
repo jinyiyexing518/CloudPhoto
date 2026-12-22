@@ -12,8 +12,8 @@ import {
   updatePhotoGps,
 } from "../../services/photoApi";
 import MediaThumb from "../shared/MediaThumb";
-import EditIcon from "../shared/EditIcon";
-import LocationSearchPanel from "../shared/LocationSearchPanel";
+import PhotoIcon from "../shared/PhotoIcon";
+import LocationSearchPanel from "../shared/LazyLocationSearchPanel";
 import { useToast } from "../../contexts/ToastContext";
 import { readGpsCoordinates } from "../../utils/gpsCoordinates";
 import { useModalFocusBoundary } from "../shared/useModalFocusBoundary";
@@ -711,7 +711,7 @@ export default function MemoryMap({
                       closeDetail();
                       openEditFor(selected.photo!, markerElement);
                     }}
-                  ><EditIcon /> 修改位置</button>
+                  ><PhotoIcon name="edit" /> 修改位置</button>
                 )}
               </div>
             </div>

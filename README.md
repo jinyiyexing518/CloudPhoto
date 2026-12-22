@@ -117,7 +117,7 @@ SWA 与 Nginx 模板统一使用 `Strict-Transport-Security: max-age=31536000; i
 - **媒体自适应线路** — 图片用轻量 `HEAD` 选择 Blob 直连或 Nginx `/media`；视频用 2-byte Range/206 探测，并在真实播放停滞 4 秒后有限换线、原位恢复，双线路失败时提供明确重试
 - **媒体首显快路径** — 首屏前 6 张派生图使用 eager/high priority，其余继续 lazy；线路探测结果会刷新已渲染卡片，查看器首次只选 400px 缩略图或 2048px 预览，原图仅在显式预览时获取
 - **历史视频封面自修复** — 仅接近视口且缺少、加载失败或内容近乎纯白/纯灰的派生图在浏览器空闲时进入全局去重队列；未知网络并发 1、明确快速网络最多 2，省流量/离线/2G 自动暂停，并受 48 MiB 单文件与 160 MiB 会话估算预算约束。修复会在视频稍后位置采样多个候选帧、选择信息量最高的画面，再复用既有 ETag 持久化端点。超过被动上限的视频仍可在用户主动播放、已有同源代理帧解码后修复，不创建第二个媒体元素，不上传低信息帧；成功 URL 立即同步时间线、重要片段与文件夹
-- **下载票据预热** — 打开查看器后预取最多 8 个、按登录代次隔离的附件 SAS；点击下载不再串行等待 Blob metadata 与媒体 HEAD，仍由浏览器原生传输原文件
+- **按需预览与下载** — 打开静态照片复用卡片封面，只请求选中照片的预览，不预取相邻照片；鼠标进入下载按钮或按钮获焦时预热非视频附件 SAS，按登录代次隔离、最多 8 条，点击仍由浏览器原生下载，不串行等待媒体 HEAD
 - **用户隔离照片 SWR** — 最近非空照片列表按用户/群组持久化并限量保留；刷新先本地绘制再联网，注销/切号清除列表与私有媒体缓存
 - **服务端照片目录分页** — 个人/群组目录按 scope partition、revision、不可变 active snapshot 与稳定时间键分页，每页默认 24 张；Cosmos summary ETag 负责原子换代，同容器 Blob ETag fence 负责跨实例 mutation/rebuild/read 一致性，旧重建与 session-stale Cosmos 读都无法发布旧目录；首次上线先经过 `writers-only` 排空旧实例，再独立激活分页，非 active snapshot 按固定上限可恢复清理；首批只读预览先显示，完整消费者与私有 cache 仅接受 exact-total 完整结果
 - **认证限流** — 内存中按 IP 滑动窗口：登录 10 次/分，注册 5 次/分，刷新 20 次/分；超限返回 `429 + Retry-After: 60`
@@ -165,7 +165,7 @@ SWA 与 Nginx 模板统一使用 `Strict-Transport-Security: max-age=31536000; i
 - **移动端控件与中文日期一致性** — 真实 320px 视口下 262px 抽屉的筛选行稳定为 224/224px client/scroll width，控件边界与页面均无横向溢出。筛选器、拍摄时间编辑和时光胶囊复用同一原生控件字体/高度规范，日期数字使用等宽数字并保留系统日历入口；时光胶囊的默认、最小与创建日期按本地日历序列化，不受 UTC 跨日影响。时间线分组、照片卡片及时间线/文件夹查看器复用显式 `zh-CN` 格式化。390px 触屏下仅将照片收藏/删除与头像命中区提升到 44×44px；320/360px 文件夹卡片改为单列。≤480px 的 WorkspaceFab 默认收成 48px 启动器，展开面板始终留在视口内，点击外部或执行动作后收起且不从新界面抢回焦点；隐藏时同时退出 Tab 顺序和辅助技术树，拖拽取消会恢复起点，旋转或缩放后会重新约束保存位置且不依赖浏览器存储成功
 - **快速日期筛选 chip** — 「今日 / 本周 / 本月 / ⭐ 收藏」一键 chip 行，无需打开侧边栏即可即时按日期范围筛选；激活时高亮并出现「✕ 清空」
 - **激活筛选指示点** — 任意筛选激活时时间线页签标签上出现橙色小点
-- **空相册首次引导** — 空间无照片时显示「还没有照片」友好提示和直达上传入口
+- **空相册首次引导** — 空图库直接引导上传第一张照片，不加载照片查看器或空筛选栏；上传卡片支持键盘操作
 - **传输进度横幅** — 上传、下载、回收站 mutation、批量 mutation、文件夹重命名与历史维护任务共用固定横幅；文件夹重命名明确显示 `旧名称 → 新名称`，未知服务端进度时不伪造百分比
 - **跨部署 lazy chunk 自恢复** — 每次生产发布保留最多 24 代、合计不超过 64 MiB 的历史 hashed JS/CSS；首次迁移也会从受 pin 的当前生产 HTML 出发，同源递归抓取其完整 hashed JS/CSS 原始字节，因此发布瞬间仍由旧 active Service Worker 控制的应用壳不会丢失当前代依赖。未来超出窗口的可信同源 chunk 失败再由 React 启动前恢复器最多自动恢复一次。上传、下载、语音、批量、回收站、维护或文件夹重命名期间不激活 waiting worker、不刷新，任务结束后才继续；每个 Tab 使用独立错误边界，界面不显示 chunk URL、SAS 或技术错误
 - **返回顶部按钮** — 滚动 500px 后出现悬浮圆形按钮，一键平滑回顶；侧边栏锁定滚动时隐藏
@@ -211,8 +211,8 @@ SWA 与 Nginx 模板统一使用 `Strict-Transport-Security: max-age=31536000; i
 - **重试按钮** — 加载失败状态显示「重试」按钮，无需刷新页面即可重新获取
 - **丰富空状态** — 照片图标 + 中文提示替代纯文字占位符
 - **删除二次确认** — 自定义确认对话框（不使用浏览器 `alert`）
-- **移动端响应式** — ≤680px 时 2 列网格、紧凑 header、触摸友好弹窗；文件夹 Tab 移动端适配两列
-- **图库流式布局** — 时间线和文件夹网格铺满容器；平板及安装版保留密度选择，封面保持正方形，元数据不撑宽卡片；编辑入口统一线性 SVG，空图库可以直接开始首次上传
+- **移动端响应式** — 320–680px 两列，320px 以下单列；窄屏快捷筛选横向滚动，今日上传与本周概况共用一行
+- **图库与详情** — 平板保留缩略图密度选择；翻页、关闭和全屏按钮限定在照片区域，长文件名与编辑表单在独立信息区换行。时间线、文件夹和重要片段按访问挂载，恢复到文件夹根目录不会请求隐藏时间线封面
 - **移动端横向稳定** — 本周概况继续贴合视口 full-bleed，但 320/390px 下根文档不再横向滚动；Tab 导航仍保留自身独立横向滑动
 - **认证首屏窄屏稳定** — 登录/注册页在 320/390/500px 下由根文档承担长表单纵向滚动，不再产生固定横向溢出或 auth-page 双轴嵌套滚动；桌面装饰也保持在 1440px 容器边界内
 - **认证控件一致可用** — 登录/注册页签、输入框、密码显示按钮、提交与安装入口统一继承系统字体并保持至少 44×44px 命中区；Edge/Chrome 即使使用英文区域设置，必填项与邮箱格式仍显示字段特定中文原生提示，输入后会清除旧提示
@@ -679,7 +679,7 @@ Azure 登录后、最终 target fence 前，deploy job 会幂等加入 `https://
 前端 production push 与 `main` 上显式选择 production 的手动运行共用单一 concurrency group，运行中的 upload 不会被后续 run 取消；该串行边界之外，production job 在取 token 前、Azure upload 前和 upload 完成后执行 ownership fence：触发 SHA 必须仍是远端 main tip，并分页检查同 workflow/同 SHA所有 runs 的全部 attempts（包括同 run 的早期 attempt）的成功 upload+receipt。只有 upload 后 fence 仍成立才写 canonical receipt；若 main 在 upload 窗口前移，本 attempt 不会被 Health 认作 canonical，并立即重新 dispatch 当前 main。只有历史 receipt 对应的主域与 SWA 实时 no-store marker 也都等于当前 SHA 时才按重复部署跳过；历史 receipt 与线上漂移不一致时会重新发布修复。旧 SHA 和真实重复 SHA都以成功的 coalesced run 结束但 upload 为 0，因此不会顺序重复发布或制造 Azure Deployment Canceled failure。
 PR 与 validation 使用独立 group，可取消旧验证。`workflow_dispatch` 默认 `validate`，当前 workflow 中非 `main` 分支与所有 PR 始终只构建和检查，upload 数量为 0。production job 只在 `main` 上通过 OIDC 从 Azure 即时读取 SWA deployment token，且当前 workflow 不引用 repository deployment token；要让仍含历史 workflow 的旧分支也无法取得生产凭据，必须按部署契约删除旧 repository secret。
 Production Health 只把 Azure upload step 与紧随其后的 exact-SHA receipt 都成功的 Frontend/Backend run 当 canonical 部署事件；validation、旧 Frontend SHA和重复 SHA的 coalesced success 不产生实际 health verdict，Backend upload 成功但回读缺失则直接失败。classifier 通过 attempt-specific jobs API 读取事件对应的 `run_attempt`，避免重跑复用 run ID 时把一个 attempt 的 conclusion 与另一个 attempt 的 jobs 混合；Frontend Health concurrency 同样使用 run ID + attempt 隔离，使 non-deployment success 不能取消真实部署检查。`workflow_run` 先在隔离目录读取健康 workflow 自身版本的 classifier；通过分类后才把触发部署的 `head_sha` checkout 到独立验证目录，所有 contract/full-smoke 脚本与报告都绑定该 SHA，而不是可能已经前移的 `main`。分类器必须完整输出布尔 verdict，旧版或损坏输出会 fail closed；controller 再从自身可信版本执行 marker-only smoke，因此历史部署版本不能删除当前线上身份闸门。Frontend artifact 的 `deployment.json` 由主域、`www` 与 SWA 回读；Backend zip 根目录的同格式 marker 由主域 `/api/deployment`、`www` `/api/deployment` 与 Azure Functions 直连 `/api/deployment` 回读，全部必须 no-store、无重定向并精确匹配 triggering SHA。
-前端构建配置使用 `packages/client/vite.config.mts` 和 Vite ESM Node API，静态契约会拒绝重新引入触发 CJS 弃用警告的 `.ts` 配置。构建产物契约同时要求 `AuthenticatedApp` 与 `PhotoGallery` 保持独立哈希 chunk，防止工作区代码重新进入未登录首屏。
+前端构建配置使用 `packages/client/vite.config.mts` 和 Vite ESM Node API，静态契约会拒绝重新引入触发 CJS 弃用警告的 `.ts` 配置。`AuthenticatedApp` 与 `PhotoGallery` 保持独立哈希 chunk；`FilterBar`、`LocationSearchPanel` 和 `geocode` 不得进入 HTML 预载或 Service Worker 预缓存。登录样式仅由入口 `index.css` 提供。使用 `yarn test:photo-cover-browser` 在本地 Chromium 中检查封面、按需加载、详情布局与首次上传；此命令构建独立的测试配置，发布前必须重新执行生产构建。
 
 ### 生产健康检查
 

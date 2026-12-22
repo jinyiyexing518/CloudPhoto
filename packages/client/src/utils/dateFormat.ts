@@ -38,21 +38,19 @@ function validDate(value: PhotoDateValue): Date | null {
   return Number.isNaN(date.getTime()) ? null : date;
 }
 
-function format(
-  value: PhotoDateValue,
-  options: Intl.DateTimeFormatOptions,
-): string {
-  const date = validDate(value);
-  return date ? date.toLocaleString(PHOTO_LOCALE, options) : "";
+function dateFormatter(options: Intl.DateTimeFormatOptions) {
+  let formatter: Intl.DateTimeFormat | undefined;
+  return (value: PhotoDateValue): string => {
+    const date = validDate(value);
+    if (!date) return "";
+    formatter ??= new Intl.DateTimeFormat(PHOTO_LOCALE, options);
+    return formatter.format(date);
+  };
 }
 
 export function formatPhotoGroupDate(dateKey: string): string {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) return "";
-  return format(`${dateKey}T12:00:00`, {
-    year: "numeric",
-    month: "long",
-    day: "numeric",
-  });
+  return formatPhotoLongDate(`${dateKey}T12:00:00`);
 }
 
 export function getLocalCalendarDateKey(value: PhotoDateValue): string {
@@ -106,48 +104,24 @@ export function getPhotoCalendarDayDistance(
   return targetOrdinal - currentOrdinal;
 }
 
-export function formatPhotoDate(value: PhotoDateValue): string {
-  return format(value, {
-    year: "numeric",
-    month: "short",
-    day: "numeric",
-  });
-}
+export const formatPhotoDate = dateFormatter({
+  year: "numeric", month: "short", day: "numeric",
+});
 
-export function formatPhotoLongDate(value: PhotoDateValue): string {
-  return format(value, {
-    year: "numeric",
-    month: "long",
-    day: "numeric",
-  });
-}
+export const formatPhotoLongDate = dateFormatter({
+  year: "numeric", month: "long", day: "numeric",
+});
 
-export function formatPhotoMonthDay(value: PhotoDateValue): string {
-  return format(value, {
-    month: "long",
-    day: "numeric",
-  });
-}
+export const formatPhotoMonthDay = dateFormatter({
+  month: "long", day: "numeric",
+});
 
-export function formatPhotoDateTime(value: PhotoDateValue): string {
-  return format(value, {
-    year: "numeric",
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  });
-}
+export const formatPhotoDateTime = dateFormatter({
+  year: "numeric", month: "short", day: "numeric",
+  hour: "2-digit", minute: "2-digit", hour12: false,
+});
 
-export function formatPhotoDateTimeSeconds(value: PhotoDateValue): string {
-  return format(value, {
-    year: "numeric",
-    month: "numeric",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hour12: false,
-  });
-}
+export const formatPhotoDateTimeSeconds = dateFormatter({
+  year: "numeric", month: "numeric", day: "numeric",
+  hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false,
+});
