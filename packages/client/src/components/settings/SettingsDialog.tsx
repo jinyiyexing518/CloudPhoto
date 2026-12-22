@@ -9,8 +9,8 @@ import {
 import { createPortal } from "react-dom";
 import { useAuth } from "../../contexts/AuthContext";
 import { useGroup } from "../../contexts/GroupContext";
+import { changePasswordApi } from "../../services/accountManagementApi";
 import {
-  changePasswordApi,
   listManagedShareLinks,
   updateManagedShareLink,
   ManagedShareLink,

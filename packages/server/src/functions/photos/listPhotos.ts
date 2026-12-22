@@ -240,6 +240,8 @@ app.http("listPhotos", {
               scope: catalogScope,
               limit,
               cursor: request.query.get("cursor") ?? undefined,
+              reader: { userId: payload.userId, role: payload.role },
+              ifCatalogTag: request.query.get("ifCatalogTag") ?? undefined,
             },
           );
           if (
@@ -258,13 +260,14 @@ app.http("listPhotos", {
               context.warn("Stale photo catalog row cleanup failed:", error);
             }
           }
+          const headers = { "Content-Type": "application/json", "Cache-Control": "no-store" };
+          if ("unchanged" in page || page.items.length === 0) {
+            return { status: 200, headers, body: JSON.stringify(page) };
+          }
           const delegationKey = await getUserDelegationKey();
           return {
             status: 200,
-            headers: {
-              "Content-Type": "application/json",
-              "Cache-Control": "no-store",
-            },
+            headers,
             body: JSON.stringify({
               ...page,
               items: page.items.map((row) => catalogRowToPhoto(row, delegationKey)),

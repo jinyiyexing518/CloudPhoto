@@ -17,9 +17,10 @@ export type PwaUpdateActivationResult =
   | "missing-updater"
   | "timed-out";
 
-export type PwaUpdatePreparationResult = "ready" | "missing-updater" | "timed-out";
+export type PwaUpdatePreparationResult = "ready" | "missing-updater" | "timed-out" | "blocked-transferring";
 
-const UPDATE_ACTIVATION_TIMEOUT_MS = 1_500;
+// A browser can delay update() for over 1.5s immediately after registration.
+const UPDATE_ACTIVATION_TIMEOUT_MS = 6_000;
 
 function bounded<T>(promise: Promise<T>): Promise<T | "timed-out"> {
   return new Promise((resolve, reject) => {
@@ -37,25 +38,22 @@ function bounded<T>(promise: Promise<T>): Promise<T | "timed-out"> {
   });
 }
 
-function waitForWorkerState(worker: ServiceWorker): Promise<void> {
-  if (worker.state !== "installing") return Promise.resolve();
+function waitForTransition(
+  target: EventTarget,
+  event: string,
+  ready: () => boolean,
+): Promise<"ready" | "timed-out"> {
   return new Promise((resolve) => {
-    const onStateChange = () => {
-      if (worker.state === "installing") return;
-      worker.removeEventListener("statechange", onStateChange);
-      resolve();
+    const finish = (result: "ready" | "timed-out") => {
+      clearTimeout(timeout);
+      target.removeEventListener(event, listener);
+      resolve(result);
     };
-    worker.addEventListener("statechange", onStateChange);
-  });
-}
-
-function waitForControllerChange(container: ServiceWorkerContainer): Promise<void> {
-  return new Promise((resolve) => {
-    const onControllerChange = () => {
-      container.removeEventListener("controllerchange", onControllerChange);
-      resolve();
+    const listener = () => {
+      if (ready()) finish("ready");
     };
-    container.addEventListener("controllerchange", onControllerChange);
+    const timeout = setTimeout(() => finish("timed-out"), UPDATE_ACTIVATION_TIMEOUT_MS);
+    target.addEventListener(event, listener);
   });
 }
 
@@ -73,10 +71,8 @@ export async function activatePwaUpdate(
 ): Promise<PwaUpdateActivationResult> {
   if (getDangerousOperationSnapshot().active) return "blocked-transferring";
   const prepared = await preparePwaUpdateForRefresh(target);
-  if (prepared === "timed-out") return "timed-out";
-  if (prepared === "missing-updater" || !target.__CF_HARD_REFRESH__) {
-    return "missing-updater";
-  }
+  if (prepared !== "ready") return prepared;
+  if (!target.__CF_HARD_REFRESH__) return "missing-updater";
   if (getDangerousOperationSnapshot().active) return "blocked-transferring";
   target.__CF_HARD_REFRESH__();
   return "updated";
@@ -85,23 +81,31 @@ export async function activatePwaUpdate(
 export async function preparePwaUpdateForRefresh(
   target: PwaUpdateBrowserWindow,
 ): Promise<PwaUpdatePreparationResult> {
-  const registration = target.__CF_SW_REGISTRATION__;
+  const container = target.__CF_SW_CONTAINER__;
+  const registration = target.__CF_SW_REGISTRATION__
+    ?? (container?.controller ? await bounded(container.getRegistration()) : undefined);
+  if (registration === "timed-out") return "timed-out";
   if (!registration) return "missing-updater";
-  const updateResult = await bounded(registration.update());
-  if (updateResult === "timed-out") return "timed-out";
+  if (!registration.waiting && !registration.installing) {
+    if (await bounded(registration.update()) === "timed-out") return "timed-out";
+  }
 
   const installingWorker = registration.installing;
-  if (installingWorker) {
-    const installResult = await bounded(waitForWorkerState(installingWorker));
+  if (!registration.waiting && installingWorker?.state === "installing") {
+    const installResult = await waitForTransition(
+      installingWorker, "statechange", () => installingWorker.state !== "installing",
+    );
     if (installResult === "timed-out") return "timed-out";
   }
   const waitingWorker = registration.waiting;
   if (!waitingWorker) return "ready";
+  if (!container) return "missing-updater";
+  if (getDangerousOperationSnapshot().active) return "blocked-transferring";
 
-  const controllerChanged = target.__CF_SW_CONTAINER__
-    ? bounded(waitForControllerChange(target.__CF_SW_CONTAINER__))
-    : Promise.resolve("timed-out" as const);
+  // With clientsClaim disabled, a first-load tab won't get controllerchange.
+  const activated = container.controller === null
+    ? waitForTransition(waitingWorker, "statechange", () => waitingWorker.state === "activated")
+    : waitForTransition(container, "controllerchange", () => true);
   waitingWorker.postMessage({ type: "SKIP_WAITING" });
-  const activationResult = await controllerChanged;
-  return activationResult === "timed-out" ? "timed-out" : "ready";
+  return activated;
 }

@@ -80,15 +80,16 @@ test("shared photo cards expose one native open or select target without nested 
 test("selection and disabled PhotoCards cannot expose or mutate GIF playback", () => {
   assert.match(
     card,
-    /const gifInteractionBlocked = selectionMode \|\| interactionDisabled;[\s\S]*const toggleGifPause[\s\S]*e\.stopPropagation\(\);[\s\S]*if \(gifInteractionBlocked\) return;/,
+    /const actionsBlocked = selectionMode \|\| interactionDisabled;[\s\S]*const toggleGifPause[\s\S]*e\.stopPropagation\(\);[\s\S]*if \(actionsBlocked\) return;/,
   );
-  assert.match(
-    card,
-    /\{!selectionMode && !interactionDisabled && \(\s*<div className="photo-card-controls">/,
-  );
-  assert.doesNotMatch(card, /\{\(isGif \|\| \(!selectionMode && !interactionDisabled\)\) && \(/);
-  assert.match(card, /const gifUsesOriginal = isGif && !gifPaused && !gifInteractionBlocked;/);
-  assert.match(card, /src=\{gifUsesOriginal\s*\? retryGifDisplaySrc\s*: coverAttemptSourceReady\s*\? \(coverAttemptSource \?\? \(isGif\s*\?\s*\(gifInteractionBlocked \? retryStaticAnimatedSrc : retryGifDisplaySrc\)\s*:\s*retryStaticAnimatedSrc\)\)\s*: BLANK_GIF\}/);
+  const controls = card.slice(card.indexOf('className="photo-card-controls"'), card.indexOf("{showConfirm &&"));
+  assert.match(controls, /aria-hidden=\{actionsBlocked \|\| undefined\}/);
+  const buttons = controls.match(/<button\b[\s\S]*?<\/button>/g);
+  assert.ok(buttons?.length);
+  for (const button of buttons) assert.match(button, /disabled=\{actionsBlocked\}/);
+  assert.match(cssBlock('.photo-card-controls[aria-hidden="true"] button'), /visibility:\s*hidden/);
+  assert.match(card, /const gifUsesOriginal = isGif && !gifPaused && !actionsBlocked;/);
+  assert.match(card, /src=\{gifUsesOriginal\s*\? retryGifDisplaySrc\s*: coverAttemptSourceReady\s*\? \(coverAttemptSource \?\? \(isGif\s*\?\s*\(actionsBlocked \? retryStaticAnimatedSrc : retryGifDisplaySrc\)\s*:\s*retryStaticAnimatedSrc\)\)\s*: BLANK_GIF\}/);
 });
 
 test("timeline, moments, and folder surfaces share the accessible PhotoCard", () => {

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import test from "node:test";
 import photoCatalog from "../dist/src/utils/cosmos/photoCatalog.js";
 import photoCatalogRollout from "../dist/src/utils/cosmos/photoCatalogRollout.js";
@@ -573,6 +574,95 @@ test("returns bounded stable pages from catalog rows without duplicates", async 
       activeSnapshotId,
     );
   }
+});
+
+test("only an unchanged, authorized first page may skip the catalog row query", async () => {
+  const container = fakeContainer([makeRow("a.jpg", 2), makeRow("b.jpg", 1)]);
+  const fences = fakeFenceStore(readyFenceState());
+  const reader = { userId: "member", role: "viewer" };
+  const input = { scope, reader, limit: 1 };
+  const first = await listPhotoCatalogPage(container, input, fences);
+  assert.match(first.catalogTag, /^[\w-]{43}$/);
+  const request = { ...input, ifCatalogTag: first.catalogTag };
+  const before = fences.counts().read;
+  const unchanged = await listPhotoCatalogPage(container, request, fences);
+  assert.deepEqual(unchanged, { unchanged: true, catalogTag: first.catalogTag, revision: 7, total: 2 });
+  assert.equal(fences.counts().read - before, 2, "fast path must still recheck the authoritative fence");
+  assert.equal(container.queries.length, 1, "no second row query on a match");
+  for (const other of [{ ...reader, userId: "other" }, { ...reader, role: "admin" }]) {
+    const page = await listPhotoCatalogPage(container, { ...request, reader: other }, fences);
+    assert.notEqual(page.catalogTag, first.catalogTag);
+    assert.equal(page.items.length, 1);
+  }
+  const next = await listPhotoCatalogPage(container, { ...request, cursor: first.nextCursor }, fences);
+  assert.equal(next.items[0].name, "b.jpg");
+  const replacement = "catalog:rebuild:replacement";
+  const replaced = fakeContainer([makeRow("new.jpg", 1, { snapshotId: replacement })], {
+    id: PHOTO_CATALOG_SUMMARY_ID, docType: "photo-catalog-summary", scope, version: 2,
+    ready: true, revision: 7, activeSnapshotId: replacement, total: 2,
+  });
+  const changed = await listPhotoCatalogPage(replaced, request, fakeFenceStore(readyFenceState(replacement)));
+  assert.notEqual(changed.catalogTag, first.catalogTag, "a reused revision must not hide a different snapshot");
+  assert.equal(changed.items[0].name, "new.jpg");
+
+  const changing = fakeFenceStore(readyFenceState());
+  const changingStore = {
+    async read(scope) {
+      const row = await changing.read(scope);
+      changing.replaceState(readyFenceState(replacement, 8));
+      return row;
+    },
+  };
+  await assert.rejects(listPhotoCatalogPage(container, request, changingStore), StalePhotoCatalogCursorError);
+  const busy = fakeFenceStore(fenceState({
+    activeMutations: [{ id: "active", startedAt: new Date().toISOString() }],
+  }));
+  await assert.rejects(listPhotoCatalogPage(container, request, busy), PhotoCatalogMutationInProgressError);
+});
+
+test("GET /photos validates group membership before returning a small no-store confirmation without signing", async (t) => {
+  const require = createRequire(import.meta.url);
+  const { app } = require("@azure/functions");
+  const storage = require("../dist/src/utils/blob/blobStorage.js");
+  const jwt = require("../dist/src/utils/auth/jwtUtils.js");
+  const cosmos = require("../dist/src/utils/cosmos/cosmosClient.js");
+  const { blobPhotoCatalogFenceStore } = require("../dist/src/utils/blob/photoCatalogFence.js");
+  const entry = require.resolve("../dist/src/functions/photos/listPhotos.js");
+  const container = fakeContainer([makeRow("groups/group-a/_/lake.jpg", 2)]);
+  const fences = fakeFenceStore(readyFenceState());
+  let handler;
+  let member = true;
+  t.mock.method(app, "http", (name, options) => {
+    if (name === "listPhotos") handler = options.handler;
+  });
+  t.mock.method(jwt, "extractTokenFromHeader", () => ({ userId: "member", role: "viewer" }));
+  t.mock.method(cosmos, "isGroupMember", async () => member);
+  t.mock.method(cosmos, "getPhotoCatalogContainer", async () => container);
+  t.mock.method(blobPhotoCatalogFenceStore, "read", fences.read);
+  t.mock.method(photoCatalog, "deleteStalePhotoCatalogRows", async () => 0);
+  const keyCalls = t.mock.method(storage, "getUserDelegationKey", async () => ({}));
+  const signs = t.mock.method(storage, "generateSasUrlWithKey", () => "https://media.invalid/photo.jpg");
+  delete require.cache[entry];
+  t.after(() => { delete require.cache[entry]; });
+  require(entry);
+  const query = new URLSearchParams({ groupId: "group-a", limit: "24" });
+  const read = () => handler({ query, headers: new Headers() }, { error: assert.fail, warn: assert.fail });
+  const first = JSON.parse((await read()).body);
+  assert.equal(first.items.length, 1);
+  assert.equal(keyCalls.mock.callCount(), 1);
+  assert.equal(signs.mock.callCount(), 1);
+  query.set("ifCatalogTag", first.catalogTag);
+  const hit = await read();
+  assert.equal(hit.status, 200);
+  assert.equal(hit.headers["Cache-Control"], "no-store");
+  assert.equal(JSON.parse(hit.body).unchanged, true);
+  assert.ok(Buffer.byteLength(hit.body) < 160);
+  assert.equal(keyCalls.mock.callCount(), 1);
+  assert.equal(signs.mock.callCount(), 1);
+  member = false;
+  const before = fences.counts().read;
+  assert.equal((await read()).status, 403);
+  assert.equal(fences.counts().read, before);
 });
 
 test("returns a complete ready snapshot for legacy clients without rebuilding", async () => {

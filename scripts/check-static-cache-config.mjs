@@ -381,7 +381,7 @@ function checkHashedAssets(configPath) {
   if (gzipSync(authenticatedAppBytes).length > 49_500) {
     fail(configPath, "deferred AuthenticatedApp chunk must stay at or below 49,500 B gzip");
   }
-  const photoToolChunks = ["FilterBar", "LocationSearchPanel", "geocode"].map(name => {
+  const interactionChunks = ["FilterBar", "LocationSearchPanel", "geocode", "accountManagementApi"].map(name => {
     const chunks = currentAssets.filter(asset => basename(asset).startsWith(`${name}-`) && asset.endsWith(".js"));
     if (chunks.length !== 1) fail(configPath, `built assets must contain one deferred ${name} chunk`);
     return chunks[0];
@@ -562,6 +562,9 @@ function checkHashedAssets(configPath) {
     "MediaCachePolicy",
     "cloudPhotoPrivateMediaSnapshot",
     "cachedResponseWillBeUsed",
+    "cacheWillUpdate",
+    "retryAppCode",
+    "__cf_reload",
     "Private media request timed out",
     "network-and-cache-unavailable",
   ]) {
@@ -592,7 +595,7 @@ function checkHashedAssets(configPath) {
     fail(configPath, "deferred WhatsNewPopup chunk must not be downloaded by the precache");
   }
   for (const asset of [
-    ...photoToolChunks,
+    ...interactionChunks,
     ...uploadApiChunks,
     ...uploadQueueChunks,
     ...uploadRetryChunks,

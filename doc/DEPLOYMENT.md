@@ -182,6 +182,7 @@ https://cloudphoto-api.azurewebsites.net/api
 
 ### 照片目录分页
 
+- 前端首批 24、续页 100。只有完整缓存才会在首批携带 `ifCatalogTag`；命中仍执行身份与成员校验、Blob fence 前后校验和 Cosmos summary 比对，跳过照片行读取和 SAS 签发，返回 `200`、`Cache-Control: no-store` 的 `unchanged` 确认。新旧前后端可独立发布：旧端无标记时按常规页或数组处理。
 - 无需新增 Azure 资源或环境变量。照片行、summary 和 mutation journal 复用现有 `Cosmos__Database` 下的 `photoLocations` 容器及 `/scope` partition key，并以 `photo-catalog`、`photo-catalog-summary`、`photo-catalog-mutation` 三种 `docType` 与位置索引隔离；跨实例权威 fence 复用现有媒体 Blob 容器，在内部 `_photo-catalog-fence/{sha256(scope)}.json` 路径按 ETag 条件读写，不能公开签名或纳入普通照片列表。Cosmos 容器需继续索引 `docType`、`snapshotId` 和 `sortKey`；不要为上线清空或重建容器。
 - 首次发布必须分两阶段。第一阶段保持 `PHOTO_CATALOG_ROLLOUT_PHASE="writers-only"`：部署全部 fence-aware mutation writer，但 `limit/cursor` 返回 `photo-catalog-not-ready`，legacy 请求只扫描 Blob、不读取或建立 catalog；新客户端会自动回退完整数组。确认该 Backend exact SHA 健康后等待至少 10 分钟（mutation 恢复窗口），再以只修改 rollout phase 及对应契约的独立提交切换到 `enabled`。禁止在一个 deployment 中同时引入 writer fence 和 catalog publication；回滚必须先回到 `writers-only`，不能直接恢复会绕过 fence 的旧 writer。
 - 每个 personal/group scope 的第一次兼容请求可能执行一次完整 Blob 扫描并原子 materialize 目录；每次 rebuild 将行写入唯一不可变 `snapshotId`，Cosmos summary 通过 ETag 原子切换 `activeSnapshotId`。之后 `limit` 请求只读同一 Cosmos partition 的 active snapshot，并仅为当前页签发 SAS。每次分页和 legacy 完整读取都必须先读 Blob ready fence、核对其 `snapshotId/revision` 与 summary 完全一致，并在 Cosmos 行查询后确认同一 fence ETag 未变；普通 Cosmos Session consistency 不能替代这两个检查。兼容读取、成功发布和每个 revision 的首 page 在同一 ready fence 下每次最多清理 250 条非 active catalog 行；只有返回不足 250 条时才在进程内记住该 revision 已清空，清理失败或正好达到上限则由后续首 page 继续。开始于查询期间的 mutation/rebuild 必须在删除前阻断清理。管理员无 `groupId` 的跨 personal-partition 视图暂时保留完整数组路径。
@@ -207,6 +208,8 @@ Azure 登录成功后、最终 deploy-local target fence 前，workflow 使用 `
 ### 前端生产发布边界
 
 Service Worker 的 `index.html` 预缓存必须使用构建产物字节计算的 SHA-256 `integrity`，并将相同摘要作为 revision，不能只依赖旧的缓存标签。部署切换时返回旧 HTML 会使新 worker 安装失败而保留原可用版本；后续检查重新安装。新的摘要键同时避开旧版无完整性校验时可能写错的页面。`check-static-cache-config.mjs` 验证构建 HTML 与 manifest 一致，浏览器回归验证错版拒绝和旧键恢复；不得以清空用户私有数据或关闭 Service Worker 替代修复。
+
+恢复专用的 `__cf_reload` 导航绕过 Workbox 的应用壳回退，普通导航仍支持离线应用壳。`app-code-v1` 读写同时核对 HTTP 200 与 JS/CSS 类型，旧错误命中只对该资源跳过 HTTP 缓存。登录或注册提交以及传输期间禁止激活或刷新；已有 waiting worker 不重复检查更新。无控制器的标签等待 worker 激活，已有控制器的标签等待 `controllerchange`。用 `yarn test:photo-cover-browser` 验证手机登录和错误缓存修复；该命令会重建本地 fixture，发布构建必须在其后单独生成。
 
 `.github/workflows/deploy-frontend.yml` 只有 `main` push，或在 `main` 上显式选择 `mode=production` 的 `workflow_dispatch`，才能暂存生产 artifact 并进入唯一的 `Deploy production` job。PR、`mode=validate` 和任何非 `main` 手动运行都只执行 build/contracts，既不暂存生产 artifact，也不会调用 `Azure/static-web-apps-deploy`。生产 job 通过 OIDC 登录 Azure 后即时解析 SWA deployment token，当前 workflow 不读取 repository 级生产 token。要同时阻断仍引用旧 token 的历史分支 workflow，必须删除并确认仓库不再配置旧 `AZURE_STATIC_WEB_APPS_API_TOKEN` secret。
 

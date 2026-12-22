@@ -265,7 +265,8 @@ requireText(
 
 // Private list/media cache constraints and account cleanup.
 requireText(listCache, "const CACHE_MAX_ENTRIES = 24", "cache bound");
-requireText(listCache, "Date.now() - cachedAt <= CACHE_MAX_AGE_MS", "cache expiry");
+requireText(listCache, "const age = Date.now() - cachedAt", "cache age from original write");
+requireText(listCache, "age >= 0 && age <= CACHE_MAX_AGE_MS", "cache expiry and clock skew");
 requireText(listCache, "registerPrivatePhotoCacheReset", "synchronous memory reset registration");
 requireText(listCache, "registerPrivatePhotoCacheWrite(operation)", "in-flight write registration");
 requireText(cacheLifecycle, "activePersistentWrites", "in-flight cache cleanup");
@@ -732,11 +733,16 @@ for (const [label, source] of [
     `${label} catalog reads must establish the Blob fence before Cosmos`,
   );
   assert(
-    source.indexOf(".fetchAll()")
-      < source.indexOf("await assertPhotoCatalogFenceUnchanged("),
+    source.indexOf(".fetchAll()") >= 0
+      && source.indexOf(".fetchAll()") < source.lastIndexOf("await assertPhotoCatalogFenceUnchanged("),
     `${label} catalog reads must recheck the Blob fence after Cosmos rows`,
   );
 }
+assert.match(
+  pagedCatalogRead,
+  /if \(catalogTag && input\.ifCatalogTag === catalogTag\) \{\s*await assertPhotoCatalogFenceUnchanged\([^;]+;\s*return \{ unchanged: true,/,
+  "catalog revalidation must recheck the Blob fence even when skipping the row query",
+);
 requireText(
   photoCatalog,
   "activeMutations.filter(",
@@ -986,13 +992,6 @@ assert(
   (app.match(/!photoListComplete/g) ?? []).length >= 7,
   "partial lists must gate sidebar and every complete-library surface",
 );
-assert(
-  photoApi.indexOf(
-    "writeMemoryPhotoListCache(key, photos)",
-    photoApi.indexOf("const photos = await fetchPagedList();"),
-  ) > photoApi.indexOf("const photos = await fetchPagedList();"),
-  "partial photo pages must never enter the private list cache",
-);
 requireText(photoApi, "MEDIA_URL_REUSE_MIN_MS", "fresh SAS reuse threshold");
 requireText(photoApi, "previousExpiry >= nextExpiry", "non-regressing SAS reuse");
 requireText(photoApi, "export function selectFresherMediaUrl", "shared media freshness merge");
@@ -1002,6 +1001,11 @@ const listPhotosSource = photoApi.slice(
   photoApi.indexOf("export async function listPhotos"),
   photoApi.indexOf("export async function fetchPhotoLocations"),
 );
+const completedPage = listPhotosSource.indexOf("const photos = await fetchPagedList();");
+for (const write of ["writeMemoryPhotoListCache(", "writePhotoListCache("]) {
+  assert(completedPage >= 0 && listPhotosSource.indexOf(write) > completedPage,
+    "partial photo pages must never enter the private list cache");
+}
 assert(!listPhotosSource.includes("await selectFastestMediaRoute"), "cold photo-list paint must not await media probing");
 requireText(listPhotosSource, "photo.thumbnailUrl || photo.previewUrl", "derivative-first route probe sample");
 requireText(listPhotosSource, "void selectFastestMediaRoute", "background media route probe");

@@ -9,7 +9,7 @@ import { registerApi } from "../../services/registrationApi";
 
 export interface RegisterFormProps {
   active: boolean;
-  onAuthIntent?: () => void;
+  onAuthIntent?: () => () => void;
 }
 
 export default function RegisterForm({ active, onAuthIntent }: RegisterFormProps) {
@@ -44,7 +44,7 @@ export default function RegisterForm({ active, onAuthIntent }: RegisterFormProps
       setError("两次输入的密码不一致");
       return;
     }
-    onAuthIntent?.();
+    const finishAuth = onAuthIntent?.();
     setLoading(true);
     try {
       const response = await registerApi({
@@ -57,6 +57,7 @@ export default function RegisterForm({ active, onAuthIntent }: RegisterFormProps
     } catch (err) {
       setError(err instanceof Error ? err.message : "注册失败，请稍后重试");
     } finally {
+      finishAuth?.();
       setLoading(false);
     }
   };

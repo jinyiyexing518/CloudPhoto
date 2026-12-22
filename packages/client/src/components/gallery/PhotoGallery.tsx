@@ -577,7 +577,7 @@ function PhotoGallery({
   // Auto-load next page when the sentinel div scrolls into view
   useEffect(() => {
     const el = sentinelRef.current;
-    if (!el) return;
+    if (!el || typeof IntersectionObserver === "undefined") return;
     const observer = new IntersectionObserver(
       (entries) => {
         if (entries[0]?.isIntersecting) {
@@ -1589,9 +1589,15 @@ function PhotoGallery({
 
       {hasMore && (
         <div ref={sentinelRef} className="timeline-more-wrap">
-          <span className="timeline-more-hint">
-            已显示 {visibleCount} / {flatPhotos.length} 张，向下滚动加载更多
-          </span>
+          {typeof IntersectionObserver === "undefined" ? (
+            <button type="button" className="folder-show-more-btn" onClick={() => setVisibleCount(v => v + PAGE_SIZE)}>
+              加载更多（已显示 {visibleCount} / {flatPhotos.length} 张）
+            </button>
+          ) : (
+            <span className="timeline-more-hint">
+              已显示 {visibleCount} / {flatPhotos.length} 张，向下滚动加载更多
+            </span>
+          )}
         </div>
       )}
 

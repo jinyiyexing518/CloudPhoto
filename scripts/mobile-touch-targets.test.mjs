@@ -158,8 +158,7 @@ test(
     <section class="audit-gallery">
       <h2>Timeline</h2>
       <div class="photo-grid" data-audit-grid="timeline">
-        <article class="photo-card photo-card--selected">
-          <span class="photo-select-badge photo-select-badge--on">✓</span>
+        <article class="photo-card">
           <button class="photo-card-primary" type="button">
             <span class="photo-thumbnail"><span class="photo-format-badge">HEIC</span></span>
             <span class="photo-info"><span class="photo-name">家庭相册 2026 Family archive with a long label</span></span>
@@ -171,16 +170,17 @@ test(
             <button class="delete-btn" type="button" aria-label="删除时间线照片">🗑</button>
           </div>
         </article>
-        <article class="photo-card">
-          <button class="photo-card-primary" type="button">
+        <article class="photo-card photo-card--selected">
+          <button class="photo-card-primary" type="button" aria-pressed="true">
             <span class="photo-thumbnail"><span class="photo-favorite-badge">★</span><span class="photo-video-badge">▶</span></span>
             <span class="photo-info"><span class="photo-name">第二张时间线照片 Timeline item</span></span>
             <span class="photo-meta"><span class="photo-meta-by">👤 timeline-owner@example.com</span><span class="photo-meta-date">2026年8月9日</span></span>
           </button>
-          <div class="photo-card-controls">
-            <button class="move-btn" type="button" aria-label="移动第二张时间线照片">→</button>
-            <button class="favorite-btn" type="button" aria-label="收藏第二张时间线照片">★</button>
-            <button class="delete-btn" type="button" aria-label="删除第二张时间线照片">🗑</button>
+          <div class="photo-card-controls" aria-hidden="true">
+            <span class="photo-selection-label"><span class="photo-select-badge photo-select-badge--on">✓</span>已选中</span>
+            <button disabled class="move-btn" type="button" aria-label="移动第二张时间线照片">→</button>
+            <button disabled class="favorite-btn" type="button" aria-label="收藏第二张时间线照片">★</button>
+            <button disabled class="delete-btn" type="button" aria-label="删除第二张时间线照片">🗑</button>
           </div>
         </article>
       </div>
@@ -188,8 +188,7 @@ test(
     <section class="audit-gallery">
       <h2>Folder</h2>
       <div class="photo-grid folder-section-grid" data-audit-grid="folder">
-        <article class="photo-card photo-card--selected">
-          <span class="photo-select-badge photo-select-badge--on">✓</span>
+        <article class="photo-card">
           <button class="photo-card-primary" type="button">
             <span class="photo-thumbnail"><span class="photo-format-badge">PNG</span></span>
             <span class="photo-info"><span class="photo-name">文件夹照片 Folder archive with a long label</span></span>
@@ -201,16 +200,17 @@ test(
             <button class="delete-btn" type="button" aria-label="删除文件夹照片">🗑</button>
           </div>
         </article>
-        <article class="photo-card">
-          <button class="photo-card-primary" type="button">
+        <article class="photo-card photo-card--selected">
+          <button class="photo-card-primary" type="button" aria-pressed="true">
             <span class="photo-thumbnail"><span class="photo-favorite-badge">★</span><span class="photo-video-badge">▶</span></span>
             <span class="photo-info"><span class="photo-name">第二张文件夹照片 Folder item</span></span>
             <span class="photo-meta"><span class="photo-meta-by">👤 folder-owner@example.com</span><span class="photo-meta-taken">📷 2026年8月7日</span></span>
           </button>
-          <div class="photo-card-controls">
-            <button class="move-btn" type="button" aria-label="移动第二张文件夹照片">→</button>
-            <button class="favorite-btn" type="button" aria-label="收藏第二张文件夹照片">★</button>
-            <button class="delete-btn" type="button" aria-label="删除第二张文件夹照片">🗑</button>
+          <div class="photo-card-controls" aria-hidden="true">
+            <span class="photo-selection-label"><span class="photo-select-badge photo-select-badge--on">✓</span>已选中</span>
+            <button disabled class="move-btn" type="button" aria-label="移动第二张文件夹照片">→</button>
+            <button disabled class="favorite-btn" type="button" aria-label="收藏第二张文件夹照片">★</button>
+            <button disabled class="delete-btn" type="button" aria-label="删除第二张文件夹照片">🗑</button>
           </div>
         </article>
       </div>
@@ -372,7 +372,8 @@ test(
                     metaScrollWidth: meta.scrollWidth,
                     metaChildren: [...meta.children].map(boxOf),
                     controls: boxOf(controls),
-                    badges: [...card.querySelectorAll(".photo-format-badge, .photo-favorite-badge, .photo-video-badge, .photo-select-badge")].map(boxOf),
+                    badges: [...card.querySelectorAll(".photo-format-badge, .photo-favorite-badge, .photo-video-badge")].map(boxOf),
+                    selection: [...controls.querySelectorAll(".photo-select-badge")].map(boxOf),
                     actions: [...controls.querySelectorAll("button")].map(boxOf),
                   };
                 }),
@@ -587,6 +588,11 @@ test(
             assertInside(galleryCard.bounds, galleryCard.info, `${cardLabel} labels`);
             assertInside(galleryCard.bounds, galleryCard.meta, `${cardLabel} metadata`);
             assertInside(galleryCard.bounds, galleryCard.controls, `${cardLabel} controls`);
+            assert.equal(galleryCard.selection.length, cardIndex === 1 ? 1 : 0);
+            for (const badge of galleryCard.selection) {
+              assertInside(galleryCard.controls, badge, `${cardLabel} selection indicator`);
+              assert.equal(overlapArea(badge, galleryCard.thumbnail), 0);
+            }
             assert.equal(overlapArea(galleryCard.thumbnail, galleryCard.info), 0);
             assert.equal(overlapArea(galleryCard.thumbnail, galleryCard.meta), 0);
             assert.equal(overlapArea(galleryCard.thumbnail, galleryCard.controls), 0);

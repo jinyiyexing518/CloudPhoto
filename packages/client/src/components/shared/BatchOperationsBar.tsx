@@ -114,6 +114,8 @@ export default function BatchOperationsBar({
       {/* ── Toolbar row ── */}
       <div
         className={`gallery-batch-toolbar${className ? ` ${className}` : ""}`}
+        role="group"
+        aria-label="批量操作"
         aria-busy={busy}
       >
         <button

@@ -101,5 +101,6 @@ test("batch operations expose semantic busy and disabled state for conflicting c
   assert.match(folder, /onDrop=\{batchMutationBusy \? undefined/);
   assert.match(card, /aria-disabled=\{interactionDisabled \|\| undefined\}/);
   assert.match(card, /if \(interactionDisabled\) return;/);
-  assert.match(card, /\{!selectionMode && !interactionDisabled && \(/);
+  assert.match(card, /const actionsBlocked = selectionMode \|\| interactionDisabled;/);
+  assert.match(card, /className="photo-card-controls" aria-hidden=\{actionsBlocked \|\| undefined\}/);
 });

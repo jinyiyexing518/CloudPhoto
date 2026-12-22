@@ -139,6 +139,8 @@ export function classifyDeploymentChunkFailure(
     if (url.origin !== origin || !url.pathname.startsWith("/assets/")) continue;
     const pathSegments = url.pathname.split("/");
     const fileName = pathSegments[pathSegments.length - 1] ?? "";
+    // AuthPage has an inline fallback for this optional install affordance.
+    if (fileName.startsWith("PwaInstallEntry-")) continue;
     const match = fileName.match(/-([A-Za-z0-9_-]{8,})\.(js|css)$/);
     if (!match) continue;
     const kind = match[2] as "js" | "css";
@@ -237,18 +239,20 @@ export function createDeploymentRecoveryCoordinator(options: CoordinatorOptions)
     for (const listener of stateListeners) listener(next);
   };
 
-  const attemptRecovery = async (manual: boolean) => {
-    if (disposed || recoveryInFlight) return;
-    const dangerousOperation = options.getDangerousOperationSnapshot();
-    if (dangerousOperation.active) {
+  const canRefresh = () => {
+    if (options.getDangerousOperationSnapshot().active) {
       setState(manualRecoveryState("blocked-operation", "新版资源已发布，当前操作完成后刷新"));
-      return;
+      return false;
     }
     if (!options.isOnline()) {
       setState(manualRecoveryState("blocked-offline", "新版资源已发布，联网后将刷新"));
-      return;
+      return false;
     }
+    return true;
+  };
 
+  const attemptRecovery = async (manual: boolean) => {
+    if (disposed || recoveryInFlight || !canRefresh()) return;
     const failure = pendingFailure;
     const record = readRecord(options.storage);
     const attemptId = failure
@@ -278,10 +282,8 @@ export function createDeploymentRecoveryCoordinator(options: CoordinatorOptions)
         console.error("[DeploymentRecovery] Service worker activation failed:", error);
       }
     }
-    const latestDangerousOperation = options.getDangerousOperationSnapshot();
-    if (latestDangerousOperation.active) {
+    if (disposed || !canRefresh()) {
       recoveryInFlight = false;
-      setState(manualRecoveryState("blocked-operation", "新版资源已发布，当前操作完成后刷新"));
       return;
     }
     if (!manual && failure && attemptId) {

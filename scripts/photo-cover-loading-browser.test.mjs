@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { extname, join } from "node:path";
@@ -244,6 +244,7 @@ function photosFor(
   userId,
   includeDerivatives = true,
   contentTypeValue = "image/jpeg",
+  count = PHOTO_COUNT,
 ) {
   const extension = contentTypeValue === "image/heic"
     ? "heic"
@@ -254,7 +255,7 @@ function photosFor(
         : contentTypeValue === "image/tiff"
           ? "tiff"
           : "jpg";
-  return Array.from({ length: PHOTO_COUNT }, (_, index) => ({
+  return Array.from({ length: count }, (_, index) => ({
     name: `personal/${userId}/_/photo-${index + 1}.${extension}`,
     originalName: `photo-${index + 1}.${extension}`,
     url: `/media/${userId}/original-${index + 1}.${extension}?sig=${userId}`,
@@ -292,16 +293,22 @@ async function createFixtureServer({
   coverRepairDelayMs = 0,
   photoContentType = "image/jpeg",
   photoCount = PHOTO_COUNT,
+  catalog,
   firstPhotoMetadata,
   metadataGate,
   stalePrecacheHtml = false,
+  failWorkspaceOnce = false,
 } = {}) {
   let mediaMode = initialMediaMode;
   let photoListDelayMs = initialPhotoListDelayMs;
   let serveStaleHtml = stalePrecacheHtml;
   const stalledMediaResponses = new Set();
   const stats = {
+    logins: 0,
+    recoveryNavigations: 0,
+    workspaceFailures: 0,
     apiPhotos: 0,
+    catalogPages: [],
     shareLists: 0,
     downloadTickets: 0,
     metadataWrites: 0,
@@ -508,7 +515,24 @@ async function createFixtureServer({
   `;
   const server = http.createServer(async (request, response) => {
     const url = new URL(request.url, "http://localhost");
-    if (url.pathname === "/private-cache-fence.js") {
+    if (url.pathname === "/" && url.searchParams.has("__cf_reload")) stats.recoveryNavigations++;
+    if (url.pathname === "/api/auth/login" && request.method === "POST") {
+      stats.logins++;
+      if (failWorkspaceOnce) await sleep(600);
+      const token = jwt("mobile-login");
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ token, user: userForToken(token) }));
+      return;
+    }
+    if (failWorkspaceOnce && !stats.workspaceFailures && /^\/assets\/AuthenticatedApp-.*\.css$/.test(url.pathname)) {
+      stats.workspaceFailures++;
+      response.writeHead(200, {
+        "content-type": "text/html", "cache-control": "no-store", "x-content-type-options": "nosniff",
+      });
+      response.end("<!doctype html><title>Wrong shell</title>");
+      return;
+    }
+    if (url.pathname === "/private-cache-fence.js" && fenceMode !== "real") {
       response.writeHead(200, {
         "cache-control": "no-store",
         "content-type": "text/javascript",
@@ -531,9 +555,36 @@ async function createFixtureServer({
       stats.apiPhotos += 1;
       const user = userForToken(request.headers.authorization);
       if (photoListDelayMs > 0) await sleep(photoListDelayMs);
-      const photos = user ? photosFor(user.id, includeDerivatives, photoContentType).slice(0, photoCount) : [];
+      const photos = user ? photosFor(user.id, includeDerivatives, photoContentType, photoCount) : [];
       if (photos.length && firstPhotoMetadata) Object.assign(photos[0], firstPhotoMetadata);
       response.writeHead(user ? 200 : 401, { "content-type": "application/json" });
+      if (catalog && user) {
+        const limit = Number(url.searchParams.get("limit"));
+        const start = Number(url.searchParams.get("cursor"));
+        const end = Math.min(start + limit, photos.length);
+        const tag = createHash("sha256").update(`${user.id}:${user.role}:${catalog.revision}`).digest("base64url");
+        const conditional = url.searchParams.get("ifCatalogTag");
+        const version = { catalogTag: tag, revision: catalog.revision, total: photos.length };
+        const unchanged = !start && conditional === tag;
+        const items = photos.slice(start, end);
+        const expiry = encodeURIComponent(new Date(Date.now() + 7_200_000).toISOString());
+        for (const photo of items) {
+          photo.blobEtag = `etag-${catalog.revision}`;
+          for (const field of ["url", "thumbnailUrl", "previewUrl"]) {
+            photo[field] += `-${stats.apiPhotos}&se=${expiry}`;
+          }
+        }
+        if (end === photos.length && catalog.shortLivedVoice) {
+          const soon = encodeURIComponent(new Date(Date.now() + 60_000).toISOString());
+          items.at(-1).voiceMemoUrl = `/media/memo.webm?sig=fixture&se=${soon}`;
+        }
+        const body = JSON.stringify(unchanged
+          ? { ...version, unchanged: true }
+          : { ...version, items, nextCursor: end === photos.length ? null : String(end), done: end === photos.length });
+        stats.catalogPages.push({ limit, conditional: !!conditional, unchanged, bytes: Buffer.byteLength(body) });
+        response.end(body);
+        return;
+      }
       response.end(JSON.stringify(user ? photos : { error: "Unauthorized" }));
       return;
     }
@@ -863,6 +914,288 @@ test("app-shell precache rejects stale HTML and recovers from an old poisoned ca
   }
 });
 
+async function submitMobileLogin(page) {
+  await waitFor(() => page.evaluate('!!document.querySelector("#login-panel form")'));
+  await page.evaluate(`(() => {
+    for (const id of ["login-username", "login-password"]) {
+      const input = document.getElementById(id);
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, "mobile-login");
+      input.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    }
+    document.querySelector("#login-panel form").requestSubmit();
+  })()`);
+}
+
+test("mobile login survives a missing workspace chunk without resubmitting credentials", async () => {
+  const executable = await findBrowser();
+  assert.ok(executable, "Chromium is required to verify mobile login");
+  await buildFixtureClient();
+  const fixture = await createFixtureServer({ fenceMode: "real", failWorkspaceOnce: true });
+  const browser = await launchBrowser(executable);
+  const page = await openPage(browser, `
+    Object.defineProperty(navigator, "standalone", { value: true });
+    if (location.search.includes("__cf_reload")) sessionStorage.setItem("recovered", "yes");
+  `);
+  try {
+    await setViewport(page, 390, 844, true);
+    await navigate(page, fixture.origin);
+    await ensureServiceWorkerControl(page, fixture.origin);
+    await waitFor(() => page.evaluate("!!window.__CF_SW_REGISTRATION__"));
+    await submitMobileLogin(page);
+    await waitFor(() => page.evaluate(`document.querySelector(".deployment-recovery-notice")?.textContent.includes("超时")
+      || (sessionStorage.getItem("recovered") === "yes"
+        && !!document.querySelector("#login-panel, .photo-thumbnail .img-loaded, .error-boundary-card"))`));
+    const result = await page.evaluate(`({
+      gallery: !!document.querySelector(".photo-thumbnail .img-loaded"),
+      styled: getComputedStyle(document.querySelector(".photo-grid") || document.body).display === "grid",
+      prompt: document.body.innerText.includes("刷新新版"),
+      queryRemoved: !location.search.includes("__cf_reload"),
+      recovered: sessionStorage.getItem("recovered"),
+    })`);
+    assert.equal(fixture.stats.workspaceFailures, 1);
+    assert.equal(fixture.stats.logins, 1);
+    assert.deepEqual(result, { gallery: true, styled: true, prompt: false, queryRemoved: true, recovered: "yes" });
+    assert.equal(fixture.stats.recoveryNavigations, 1, "hard refresh must reach the network, not the old SW shell");
+  } finally {
+    page.close();
+    await browser.dispose();
+    await fixture.close();
+  }
+});
+
+test("mobile login replaces invalid cached workspace code instead of repeatedly offering a refresh", async () => {
+  const executable = await findBrowser();
+  assert.ok(executable, "Chromium is required for app-code cache recovery");
+  await buildFixtureClient();
+  const fixture = await createFixtureServer({ fenceMode: "real" });
+  const browser = await launchBrowser(executable);
+  const page = await openPage(browser, "");
+  try {
+    await setViewport(page, 390, 844, true);
+    await navigate(page, fixture.origin);
+    await ensureServiceWorkerControl(page, fixture.origin);
+    const workspace = (await readdir(new URL("assets/", distRoot))).find(name => /^AuthenticatedApp-.*\.js$/.test(name));
+    assert.ok(workspace);
+    const asset = JSON.stringify(`/assets/${workspace}`);
+    await page.evaluate(`(async () => {
+      const cache = await caches.open("app-code-v1");
+      await cache.put(${asset}, new Response("<!doctype html><title>Wrong shell</title>",
+        { headers: { "Content-Type": "text/html" } }));
+    })()`);
+    await submitMobileLogin(page);
+    await waitFor(() => page.evaluate('!!document.querySelector(".photo-thumbnail .img-loaded, .error-boundary-card")'));
+    await mkdir(evidenceRoot, { recursive: true });
+    await page.screenshot(join(evidenceRoot, "mobile-login-cache.png"));
+    assert.equal(await page.evaluate('document.querySelector(".error-boundary-card")?.innerText ?? ""'), "");
+    await waitFor(() => page.evaluate(`caches.open("app-code-v1").then(c => c.match(${asset}))
+      .then(r => r?.headers.get("content-type")?.includes("javascript"))`));
+    await navigate(page, fixture.origin);
+    await waitForCards(page);
+    assert.equal(await page.evaluate('document.body.innerText.includes("刷新新版")'), false);
+    assert.equal(fixture.stats.logins, 1);
+  } finally {
+    page.close();
+    await browser.dispose();
+    await fixture.close();
+  }
+});
+
+test("a missing optional install entry leaves the mobile login form and its current document intact", async () => {
+  const executable = await findBrowser();
+  assert.ok(executable, "Chromium is required for signed-out recovery");
+  await buildFixtureClient();
+  const fixture = await createFixtureServer({ fenceMode: "real" });
+  const browser = await launchBrowser(executable);
+  const page = await openPage(browser, "");
+  try {
+    await setViewport(page, 390, 844, true);
+    await page.send("Network.setBlockedURLs", { urls: ["*/assets/PwaInstallEntry-*.js"] });
+    await navigate(page, fixture.origin);
+    await waitFor(() => page.evaluate(`document.body.innerText.includes("浏览器菜单安装")
+      || !!document.querySelector(".error-boundary-card")`));
+    assert.equal(await page.evaluate('document.querySelector(".error-boundary-card")?.innerText ?? ""'), "");
+    assert.equal(fixture.stats.recoveryNavigations, 0);
+    await submitMobileLogin(page);
+    await waitForCards(page);
+    assert.equal(fixture.stats.logins, 1);
+  } finally {
+    page.close();
+    await browser.dispose();
+    await fixture.close();
+  }
+});
+
+test("mobile webviews without optional listeners or AbortSignal helpers can open the gallery", async () => {
+  const executable = await findBrowser();
+  assert.ok(executable, "Chromium is required for reduced mobile API coverage");
+  await buildFixtureClient();
+  const fixture = await createFixtureServer({ fenceMode: "real", photoCount: 30 });
+  const browser = await launchBrowser(executable);
+  const page = await openPage(browser, `
+    const match = window.matchMedia.bind(window);
+    window.matchMedia = query => query.includes("display-mode") ? { matches: true } : match(query);
+    Object.defineProperty(navigator, "connection", { value: { effectiveType: "4g" } });
+    delete AbortSignal.prototype.throwIfAborted;
+    delete window.IntersectionObserver;
+  `);
+  try {
+    await setViewport(page, 360, 780, true);
+    await navigate(page, fixture.origin);
+    await waitFor(() => page.evaluate('!!document.querySelector(".auth-install-button, .error-boundary-card")'));
+    assert.equal(await page.evaluate('document.querySelector(".error-boundary-card")?.innerText ?? ""'), "");
+    await submitMobileLogin(page);
+    await waitFor(() => page.evaluate('!!document.querySelector(".photo-thumbnail .img-loaded, .error-boundary-card")'));
+    assert.equal(await page.evaluate('document.querySelector(".error-boundary-card")?.innerText ?? ""'), "");
+    await waitForCards(page);
+    assert.equal(await page.evaluate('document.querySelectorAll(".photo-card").length'), 24);
+    await page.evaluate('document.querySelector(".timeline-more-wrap button").click()');
+    await waitFor(() => page.evaluate('document.querySelectorAll(".photo-card").length === 30'));
+    assert.equal(fixture.stats.recoveryNavigations, 0);
+    assert.equal(fixture.stats.apiPhotos, 1);
+  } finally {
+    page.close();
+    await browser.dispose();
+    await fixture.close();
+  }
+});
+
+test("ordinary mobile workspace errors offer an in-place retry, not a version update", async () => {
+  const executable = await findBrowser();
+  assert.ok(executable, "Chromium is required to verify the workspace error boundary");
+  await buildFixtureClient();
+  const fixture = await createFixtureServer({ fenceMode: "real" });
+  const browser = await launchBrowser(executable);
+  const page = await openPage(browser, `
+    const read = Storage.prototype.getItem;
+    Storage.prototype.getItem = function(key) {
+      if (key === "cf_grid_size") throw new Error("Temporary preference error");
+      return read.call(this, key);
+    };
+    window.restorePreferences = () => { Storage.prototype.getItem = read; };
+  `);
+  try {
+    await setViewport(page, 390, 844, true);
+    await navigate(page, fixture.origin);
+    await submitMobileLogin(page);
+    await waitFor(() => page.evaluate('!!document.querySelector(".error-boundary-retry")'));
+    assert.equal(await page.evaluate('document.querySelector(".error-boundary-retry").textContent'), "重试");
+    await page.evaluate('window.restorePreferences(); document.querySelector(".error-boundary-retry").click()');
+    await waitForCards(page);
+    assert.equal(fixture.stats.recoveryNavigations, 0);
+    assert.equal(fixture.stats.logins, 1);
+  } finally {
+    page.close();
+    await browser.dispose();
+    await fixture.close();
+  }
+});
+
+test("a warm catalog validates once without re-signing or replacing cached covers", async () => {
+  const executable = await findBrowser();
+  assert.ok(executable, "Chromium is required to verify catalog revalidation");
+  await buildFixtureClient();
+  const catalog = { revision: 7 };
+  const metadata = { originalName: "summer.jpg" };
+  const fixture = await createFixtureServer({
+    fenceMode: "real", catalog, photoCount: 224, firstPhotoMetadata: metadata,
+  });
+  const browser = await launchBrowser(executable);
+  const page = await openPage(browser, `
+    if (location.origin === ${JSON.stringify(fixture.origin)}) {
+      localStorage.setItem("cloudphoto_token", ${JSON.stringify(jwt("catalog-owner"))});
+    }
+  `);
+  const readCache = () => page.evaluate(`(async () => {
+    const cache = await caches.open("cloudphoto-photo-lists-v1");
+    const [key] = await cache.keys();
+    if (!key) return null;
+    const response = await cache.match(key);
+    const rows = await response.json();
+    return { count: rows.length, first: rows[0].originalName, at: response.headers.get("x-cloudphoto-cached-at") };
+  })()`);
+  try {
+    await setViewport(page, 390, 740, true);
+    await navigate(page, fixture.origin);
+    await waitFor(() => page.evaluate('document.querySelector(".photo-count")?.textContent.startsWith("224 张")'));
+    await waitFor(async () => (await readCache())?.count === 224);
+    const cached = await readCache();
+    const cold = fixture.stats.catalogPages.splice(0);
+    await waitForServiceWorker(page);
+    fixture.setPhotoListDelay(250);
+    await navigate(page, fixture.origin);
+    await waitFor(() => page.evaluate('!!document.querySelector(".photo-thumbnail .img-loaded")'));
+    await waitFor(() => fixture.stats.catalogPages.length > 0);
+    await waitFor(() => page.evaluate(`performance.getEntriesByType("resource")
+      .some(r => new URL(r.name).pathname === "/api/photos" && r.responseStatus === 200)`));
+    const warm = fixture.stats.catalogPages.splice(0);
+    assert.deepEqual(cold.map(p => p.limit), [24, 100, 100], "only the initial paint needs a small batch");
+    assert.equal(warm.length, 1);
+    assert.ok(warm[0].unchanged && warm[0].bytes < 160, "warm repeat must not receive photo rows");
+    assert.deepEqual(await readCache(), cached, "validation must not extend the cache lifetime");
+    assert.equal(await page.evaluate(`(() => {
+      const loads = performance.getEntriesByType("resource")
+        .map(r => new URL(r.name)).filter(u => u.searchParams.has("cf_cover"));
+      return loads.length - new Set(loads.map(u => u.pathname)).size;
+    })()`), 0, "no second cover request for a new signature");
+    assert.equal(await page.evaluate(`document.body.innerText.includes("加载照片失败")`), false);
+
+    catalog.revision++;
+    catalog.shortLivedVoice = true;
+    metadata.originalName = "autumn.jpg";
+    await navigate(page, fixture.origin);
+    await waitFor(async () => (await readCache())?.first === "autumn.jpg");
+    const changed = fixture.stats.catalogPages.splice(0);
+    assert.deepEqual(changed.map(p => p.conditional), [true, false, false]);
+    assert.equal(await page.evaluate('document.querySelector(".photo-name").textContent'), "autumn.jpg");
+    await navigate(page, fixture.origin);
+    await waitFor(() => fixture.stats.catalogPages.length === 3);
+    assert.equal(fixture.stats.catalogPages[0].conditional, false,
+      "a near-expiry voice URL on the last page must force fresh media URLs");
+    console.log("catalog transfer", { cold: cold.reduce((sum, p) => sum + p.bytes, 0), warm: warm[0].bytes });
+  } finally {
+    page.close();
+    await browser.dispose();
+    await fixture.close();
+  }
+});
+
+test("expanding a large folder mounts a bounded window while select all covers the entire folder", async () => {
+  const executable = await findBrowser();
+  assert.ok(executable, "Chromium is required for the folder render window");
+  await buildFixtureClient();
+  const fixture = await createFixtureServer({ fenceMode: "disabled", photoCount: 224 });
+  const browser = await launchBrowser(executable);
+  const page = await openPage(browser, bootstrapSource(jwt("big-folder")) + `
+    localStorage.setItem("cf_tab_big-folder", "folder");
+  `);
+  const count = () => page.evaluate('document.querySelectorAll("#workspace-tabpanel-folder .photo-card").length');
+  try {
+    await setViewport(page, 390, 740, true);
+    await navigate(page, fixture.origin);
+    await waitFor(() => page.evaluate('!!document.querySelector(".folder-card-open")'));
+    await page.evaluate('document.querySelector(".folder-card-open").click()');
+    await waitFor(async () => (await count()) === 6);
+    await page.evaluate('document.querySelector(".folder-show-more-btn").click()');
+    await waitFor(async () => (await count()) > 6);
+    assert.equal(await count(), 24);
+    await page.evaluate('document.querySelector(".gallery-batch-toolbar--folder .batch-select-btn").click()');
+    await waitFor(() => page.evaluate('!!document.querySelector(".batch-count")'));
+    await page.evaluate(`Array.from(document.querySelectorAll(".batch-select-btn")).find(b => b.textContent === "全选").click()`);
+    await waitFor(() => page.evaluate('document.querySelector(".batch-count")?.textContent.includes("224 张")'));
+    assert.equal(await count(), 24);
+    await page.evaluate('document.querySelector(".folder-show-more-btn").scrollIntoView()');
+    await waitFor(async () => (await count()) > 24);
+    assert.equal(await count(), 48);
+    assert.equal(await page.evaluate('document.querySelectorAll(".photo-card-primary[aria-pressed=true]").length'), 48);
+    assert.ok(fixture.stats.media.length < 48);
+    assert.equal(fixture.stats.apiPhotos, 1);
+  } finally {
+    page.close();
+    await browser.dispose();
+    await fixture.close();
+  }
+});
+
 test("a restored folder root loads no hidden timeline, covers or share stats", async () => {
   const executable = await findBrowser();
   assert.ok(executable, "Chromium is required to verify workspace requests");
@@ -949,6 +1282,81 @@ test("viewing one photo only requests its own preview until download intent", as
     assert.ok(!fixture.stats.media.some(({ path }) => path.includes("original-")));
   } finally {
     metadata.resolve();
+    page.close();
+    await browser.dispose();
+    await fixture.close();
+  }
+});
+
+test("batch selection keeps cards and covers in place across galleries", async () => {
+  const executable = await findBrowser();
+  assert.ok(executable, "Chromium is required to measure batch selection");
+  await buildFixtureClient();
+  const fixture = await createFixtureServer({
+    fenceMode: "real",
+    firstPhotoMetadata: { contentType: "image/gif", isAnimated: true, favorite: true, subject: "旅行", createdBy: "tester" },
+  });
+  const browser = await launchBrowser(executable);
+  const page = await openPage(browser, `
+    if (location.origin === ${JSON.stringify(fixture.origin)}) {
+      localStorage.setItem("cloudphoto_token", ${JSON.stringify(jwt("batch-layout"))});
+    }
+  `);
+  const active = '[role="tabpanel"]:not([hidden])';
+  const click = selector => page.evaluate(`document.querySelector('${active} ${selector}').click()`);
+  const measure = () => page.evaluate(`(() => {
+    const panel = document.querySelector('${active}');
+    const bounds = el => {
+      const { left, top, width, height } = el.getBoundingClientRect();
+      return [left, top + scrollY, width, height];
+    };
+    return [...panel.querySelectorAll(".photo-card")].slice(0, 6).map(card =>
+      [card, card.querySelector(".photo-thumbnail"), card.querySelector(".photo-info")].map(bounds)
+    );
+  })()`);
+  try {
+    await setViewport(page, 390, 844, true);
+    await navigate(page, fixture.origin);
+    await waitForCards(page);
+    for (const tab of ["timeline", "folder", "moments"]) {
+      await page.evaluate(`document.getElementById("workspace-tab-${tab}").click()`);
+      if (tab === "folder") {
+        await waitFor(() => page.evaluate('!!document.querySelector(".folder-card-open")'));
+        await click(".folder-card-open");
+      }
+      await waitFor(async () => (await measure()).length >= 2);
+      for (const width of [390, 320, 1024]) {
+        await setViewport(page, width, 900, width < 600);
+        await page.evaluate("window.scrollTo(0, 0)");
+        const before = await measure();
+        const toolbar = ".gallery-batch-toolbar .batch-select-btn";
+        await click(toolbar);
+        await waitFor(() => page.evaluate(`!!document.querySelector('${active} .photo-card-primary[aria-pressed=false]')`));
+        const entered = await measure();
+        await click(".photo-card-primary");
+        await waitFor(() => page.evaluate(`!!document.querySelector('${active} .photo-card-primary[aria-pressed=true]')`));
+        const selected = await measure();
+        if (width === 390) {
+          await mkdir(evidenceRoot, { recursive: true });
+          await page.screenshot(join(evidenceRoot, `batch-${tab}.png`));
+        }
+        const label = `${tab} ${width}px`;
+        assert.deepEqual(entered, before, `${label}: entering selection must preserve each card`);
+        assert.deepEqual(selected, before, `${label}: selecting a photo must not move the grid`);
+        assert.equal(await page.evaluate(`(() => {
+          const card = document.querySelector('${active} .photo-card');
+          const r = card.getBoundingClientRect();
+          return document.elementFromPoint(r.left + r.width / 2, r.bottom - 18)?.closest(".photo-card-primary")
+            === card.querySelector(".photo-card-primary")
+            && !card.querySelector(".photo-card-controls button:enabled")
+            && document.documentElement.scrollWidth <= innerWidth;
+        })()`), true, `${label}: the footer selects, never runs a single-photo action`);
+        await click(toolbar);
+        await waitFor(() => page.evaluate(`!!document.querySelector('${active} .photo-card .delete-btn:enabled')`));
+        assert.deepEqual(await measure(), before, `${label}: leaving selection must preserve each card`);
+      }
+    }
+  } finally {
     page.close();
     await browser.dispose();
     await fixture.close();

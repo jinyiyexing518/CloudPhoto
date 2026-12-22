@@ -1567,7 +1567,7 @@ function AppContent() {
   // Global drag-over: desktop-only (only attach on non-touch devices)
   useEffect(() => {
     // Skip on touch-primary devices to avoid interfering with touch scroll
-    if (window.matchMedia("(hover: none)").matches) return;
+    if (!window.matchMedia || window.matchMedia("(hover: none)").matches) return;
     let enterCount = 0;
     const onDragEnter = (e: DragEvent) => {
       if (!e.dataTransfer?.types.includes("Files")) return;

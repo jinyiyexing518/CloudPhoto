@@ -1,5 +1,9 @@
 import { Component, createRef, ErrorInfo, ReactNode, type Ref } from "react";
-import { requestDeploymentRefresh } from "../../pwa/deploymentRecovery";
+import {
+  classifyDeploymentChunkFailure,
+  getDeploymentRecoveryState,
+  requestDeploymentRefresh,
+} from "../../pwa/deploymentRecovery";
 
 interface Props {
   children: ReactNode;
@@ -71,10 +75,6 @@ export default class ErrorBoundary extends Component<Props, State> {
   }
 
   private handleReset = () => {
-    if (this.props.recovery) {
-      requestDeploymentRefresh();
-      return;
-    }
     this.setState({ error: null });
   };
 
@@ -88,10 +88,15 @@ export default class ErrorBoundary extends Component<Props, State> {
       return typeof fallback === "function" ? fallback(error) : fallback;
     }
 
+    // Vite may swallow a failed import, leaving React with only a render error.
+    const refresh = recovery && (
+      getDeploymentRecoveryState().status !== "idle"
+      || classifyDeploymentChunkFailure(error, window.location.origin) !== null
+    );
     return renderErrorFallback(
       label,
-      recovery,
-      this.handleReset,
+      refresh,
+      refresh ? requestDeploymentRefresh : this.handleReset,
       this.retryButtonRef,
     );
   }

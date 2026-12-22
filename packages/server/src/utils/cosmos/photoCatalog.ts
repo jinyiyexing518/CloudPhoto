@@ -117,6 +117,14 @@ export interface PhotoCatalogPage {
   done: boolean;
   revision: number;
   total: number;
+  catalogTag?: string;
+}
+
+interface UnchangedPhotoCatalog {
+  unchanged: true;
+  catalogTag: string;
+  revision: number;
+  total: number;
 }
 
 type PhotoCatalogSummaryRecord = PhotoCatalogSummary & {
@@ -1532,9 +1540,11 @@ export async function listPhotoCatalogPage(
     scope: string;
     limit?: number;
     cursor?: string;
+    reader?: { userId: string; role: string };
+    ifCatalogTag?: string;
   },
   fenceStore: PhotoCatalogFenceStore = blobPhotoCatalogFenceStore,
-): Promise<PhotoCatalogPage> {
+): Promise<PhotoCatalogPage | UnchangedPhotoCatalog> {
   const limit = Math.min(
     MAX_PHOTO_PAGE_SIZE,
     Math.max(1, Math.trunc(input.limit ?? DEFAULT_PHOTO_PAGE_SIZE)),
@@ -1548,6 +1558,17 @@ export async function listPhotoCatalogPage(
     || blobFence.state.ready.revision !== summary.revision
   ) {
     throw new StalePhotoCatalogCursorError();
+  }
+  // A matching tag saves the row query, never the reader or snapshot checks.
+  const catalogTag = input.reader && input.cursor === undefined
+    ? createHash("sha256").update(JSON.stringify([
+        PHOTO_CATALOG_VERSION, input.scope, input.reader.userId, input.reader.role,
+        activeSnapshotId, summary.revision, summary.total,
+      ])).digest("base64url")
+    : undefined;
+  if (catalogTag && input.ifCatalogTag === catalogTag) {
+    await assertPhotoCatalogFenceUnchanged(fenceStore, input.scope, blobFence);
+    return { unchanged: true, catalogTag, revision: summary.revision, total: summary.total };
   }
   let after = "";
   if (input.cursor) {
@@ -1604,5 +1625,6 @@ export async function listPhotoCatalogPage(
     done,
     revision: summary.revision,
     total: summary.total,
+    catalogTag,
   };
 }

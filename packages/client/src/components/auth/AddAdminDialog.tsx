@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, FormEvent } from "react";
 import { createPortal } from "react-dom";
-import { addAdminApi } from "../../services/photoApi";
+import { addAdminApi } from "../../services/accountManagementApi";
 import { useModalFocusBoundary } from "../shared/useModalFocusBoundary";
 
 interface Props {

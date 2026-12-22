@@ -26,6 +26,7 @@ import {
 } from "./http";
 import {
   runMaintenanceBackfillPages,
+  throwIfAborted,
   type MaintenanceBackfillProgress,
 } from "./maintenanceBackfillPaging";
 import {
@@ -34,6 +35,7 @@ import {
   readPhotoListCache,
   writeMemoryPhotoListCache,
   writePhotoListCache,
+  type PhotoListVersion,
 } from "./photoListCache";
 import {
   canPublishPhotoList,
@@ -64,7 +66,8 @@ export {
 } from "./http";
 export { authCacheOwner } from "./authScope";
 export type { AuthUser, AuthResponse } from "./authApi";
-export { loginApi, getMeApi, addAdminApi, updateProfileApi, changePasswordApi } from "./authApi";
+export { loginApi, getMeApi, updateProfileApi } from "./authApi";
+export { addAdminApi, changePasswordApi } from "./accountManagementApi";
 export { registerApi } from "./registrationApi";
 export {
   AuthSessionChangedError,
@@ -157,6 +160,8 @@ function parsePhotoPagePayload(value: unknown): CursorPage<Photo> {
     || typeof candidate.done !== "boolean"
     || typeof candidate.revision !== "number"
     || typeof candidate.total !== "number"
+    || (candidate.catalogTag !== undefined
+      && (typeof candidate.catalogTag !== "string" || !/^[\w-]{43}$/.test(candidate.catalogTag)))
     || (candidate.nextCursor !== null && typeof candidate.nextCursor !== "string")
   ) {
     throw new Error("Invalid photo-page response");
@@ -246,6 +251,23 @@ function sasExpiry(url: string): number | null {
   }
 }
 
+function catalogReuseDeadline(photos: Photo[]): number {
+  let deadline = Infinity;
+  const names = new Set<string>();
+  for (const photo of photos) {
+    if (names.has(photo.name)) return 0;
+    names.add(photo.name);
+    for (const key of PHOTO_MEDIA_URL_KEYS) {
+      const url = photo[key];
+      if (!url) continue;
+      const expiry = sasExpiry(url);
+      if (expiry === null) return 0;
+      deadline = Math.min(deadline, expiry - MEDIA_URL_REUSE_MIN_MS);
+    }
+  }
+  return deadline;
+}
+
 export function selectFresherMediaUrl(
   currentUrl: string | undefined,
   candidateUrl: string,
@@ -292,7 +314,7 @@ export function getCachedPhotos(groupId = "", cacheScope = ""): Photo[] | null {
     if (cacheScope) signalAuthIdentityChange();
     return null;
   }
-  return readMemoryPhotoListCache<Photo>(key);
+  return readMemoryPhotoListCache<Photo>(key)?.value ?? null;
 }
 
 /** Restores a recent photo list from Cache Storage after a page reload. */
@@ -308,7 +330,7 @@ export async function getPersistedPhotos(
   const memory = readMemoryPhotoListCache<Photo>(key);
   if (memory) {
     assertAuthorizationOwner(cacheScope);
-    return isCurrent?.() === false ? null : memory;
+    return isCurrent?.() === false ? null : memory.value;
   }
 
   const cached = await readPhotoListCache<unknown>(key, cacheGeneration);
@@ -319,12 +341,13 @@ export async function getPersistedPhotos(
   ) {
     return null;
   }
-  if (cached && !cached.every(isPhotoPayload)) {
-    await writePhotoListCache(key, [], cacheGeneration);
+  if (!cached) return null;
+  if (!cached.value.every(isPhotoPayload)) {
+    await writePhotoListCache(key, { value: [], cachedAt: cached.cachedAt }, cacheGeneration);
     return null;
   }
-  const photos = cached?.map(proxyPhoto) ?? null;
-  if (photos) writeMemoryPhotoListCache(key, photos);
+  const photos = cached.value.map(proxyPhoto);
+  writeMemoryPhotoListCache(key, { ...cached, value: photos });
   return photos;
 }
 
@@ -343,6 +366,7 @@ interface ListPhotosOptions {
 }
 
 export const PHOTO_PAGE_SIZE = 24;
+const PHOTO_CONTINUATION_SIZE = 100;
 
 class PhotoCatalogFallbackError extends Error {
   constructor() {
@@ -365,11 +389,12 @@ export class PhotoCatalogUpdatingError extends Error {
   }
 }
 
-function photoListUrl(groupId: string, paged: boolean, cursor: string | null = null): string {
+function photoListUrl(groupId: string, paged: boolean, cursor: string | null = null, ifCatalogTag?: string): string {
   const params = new URLSearchParams();
   if (groupId) params.set("groupId", groupId);
-  if (paged) params.set("limit", String(PHOTO_PAGE_SIZE));
+  if (paged) params.set("limit", String(cursor ? PHOTO_CONTINUATION_SIZE : PHOTO_PAGE_SIZE));
   if (cursor) params.set("cursor", cursor);
+  else if (ifCatalogTag) params.set("ifCatalogTag", ifCatalogTag);
   const query = params.toString();
   return `${API_BASE}/photos${query ? `?${query}` : ""}`;
 }
@@ -386,16 +411,20 @@ async function photoListErrorCode(response: Response): Promise<string | null> {
 export async function listPhotos(groupId = "", options: ListPhotosOptions = {}): Promise<Photo[]> {
   const expectedOwner = options.cacheScope ?? "";
   const authorization = assertAuthorizationOwner(expectedOwner);
+  const authGeneration = getAuthGeneration();
   const cacheGeneration = getPrivatePhotoCacheGeneration();
   const key = privatePhotoListCacheKey(groupId, expectedOwner);
-  const previousPhotos = key ? readMemoryPhotoListCache<Photo>(key) : null;
-  const previousByName = new Map(previousPhotos?.map((photo) => [photo.name, photo]));
+  const previous = key ? readMemoryPhotoListCache<Photo>(key) : null;
+  const reuseUntil = previous?.version ? catalogReuseDeadline(previous.value) : 0;
+  let previousByName: Map<string, Photo> | undefined;
+  let version: PhotoListVersion | undefined;
   let routeProbeStarted = false;
   const assertCurrent = () => {
-    assertAuthorizationOwner(expectedOwner);
-    const currentOwner = getAuthorizationSnapshot()?.cacheOwner ?? null;
+    throwIfAborted(options.signal);
+    const currentOwner = assertAuthorizationOwner(expectedOwner).cacheOwner;
     if (
-      options.isCurrent?.() === false
+      authGeneration !== getAuthGeneration()
+      || options.isCurrent?.() === false
       || !canPublishPhotoList({
         expectedOwner,
         currentOwner,
@@ -403,13 +432,14 @@ export async function listPhotos(groupId = "", options: ListPhotosOptions = {}):
         currentCacheGeneration: getPrivatePhotoCacheGeneration(),
       })
     ) {
-      if (currentOwner !== expectedOwner) signalAuthIdentityChange();
       throw new AuthorizationDriftError();
     }
   };
-  const preparePhotos = (rawPhotos: Photo[]) => rawPhotos
-    .map(proxyPhoto)
-    .map((photo) => reuseFreshMediaUrls(photo, previousByName.get(photo.name)));
+  const preparePhotos = (rawPhotos: Photo[]) => {
+    if (!previous) return rawPhotos.map(proxyPhoto);
+    previousByName ??= new Map(previous.value.map(photo => [photo.name, photo]));
+    return rawPhotos.map(photo => reuseFreshMediaUrls(proxyPhoto(photo), previousByName?.get(photo.name)));
+  };
   const publishProgress = (progress: PagedCollectionProgress<Photo>) => {
     if (!routeProbeStarted) {
       const sample = progress.items.find((photo) => photo.thumbnailUrl || photo.previewUrl);
@@ -427,6 +457,7 @@ export async function listPhotos(groupId = "", options: ListPhotosOptions = {}):
     });
   };
   const fetchLegacyList = async (): Promise<Photo[]> => {
+    version = undefined;
     const response = await fetchWithTimeout(
       photoListUrl(groupId, false),
       { headers: authHeadersForSnapshot(authorization), signal: options.signal },
@@ -453,30 +484,55 @@ export async function listPhotos(groupId = "", options: ListPhotosOptions = {}):
     });
     return photos;
   };
+  const requestPage = async (cursor: string | null, tag?: string): Promise<unknown> => {
+    assertCurrent();
+    const response = await fetchWithTimeout(
+      photoListUrl(groupId, true, cursor, tag),
+      { headers: authHeadersForSnapshot(authorization), signal: options.signal },
+      45_000,
+    );
+    if (!response.ok) {
+      const code = await photoListErrorCode(response);
+      assertCurrent();
+      if (code === "photo-catalog-not-ready") throw new PhotoCatalogFallbackError();
+      if (code === "stale-photo-cursor") throw new StalePhotoCursorResponseError();
+      if (code === "photo-catalog-mutating" || code === "photo-catalog-rebuilding") {
+        throw new PhotoCatalogUpdatingError();
+      }
+      throw new Error("Failed to fetch photos");
+    }
+    const payload: unknown = await response.json();
+    assertCurrent();
+    return payload;
+  };
   const fetchPagedList = async (): Promise<Photo[]> => {
     for (let attempt = 0; attempt < 2; attempt += 1) {
       try {
+        version = undefined;
+        const candidate = attempt === 0 && Date.now() < reuseUntil ? previous?.version : undefined;
+        const first = await requestPage(null, candidate?.tag);
+        if (first && typeof first === "object" && "unchanged" in first) {
+          if (
+            !candidate || !previous || !key || first.unchanged !== true || "items" in first
+            || !("catalogTag" in first) || first.catalogTag !== candidate.tag
+            || !("revision" in first) || first.revision !== candidate.revision
+            || !("total" in first) || first.total !== previous.value.length
+          ) {
+            throw new Error("Invalid photo catalog confirmation");
+          }
+          // If the cache aged out while waiting, retry once without a validator.
+          if (Date.now() >= reuseUntil || readMemoryPhotoListCache<Photo>(key) !== previous) continue;
+          publishProgress({
+            items: previous.value, complete: true, loaded: first.total, total: first.total,
+            revision: first.revision,
+          });
+          return previous.value;
+        }
         return await loadPagedCollection({
           fetchPage: async (cursor) => {
-            const response = await fetchWithTimeout(
-              photoListUrl(groupId, true, cursor),
-              { headers: authHeadersForSnapshot(authorization), signal: options.signal },
-              45_000,
-            );
-            if (!response.ok) {
-              const code = await photoListErrorCode(response);
-              if (code === "photo-catalog-not-ready") throw new PhotoCatalogFallbackError();
-              if (code === "stale-photo-cursor") throw new StalePhotoCursorResponseError();
-              if (
-                code === "photo-catalog-mutating"
-                || code === "photo-catalog-rebuilding"
-              ) {
-                throw new PhotoCatalogUpdatingError();
-              }
-              throw new Error("Failed to fetch photos");
-            }
-            const payload = await response.json() as unknown;
+            const payload = cursor === null ? first : await requestPage(cursor);
             if (Array.isArray(payload)) {
+              version = undefined;
               const items = preparePhotos(parsePhotoListPayload(payload));
               return {
                 items,
@@ -487,6 +543,9 @@ export async function listPhotos(groupId = "", options: ListPhotosOptions = {}):
               };
             }
             const page = parsePhotoPagePayload(payload);
+            if (cursor === null && page.catalogTag) {
+              version = { tag: page.catalogTag, revision: page.revision };
+            }
             return {
               ...page,
               items: preparePhotos(page.items),
@@ -494,6 +553,7 @@ export async function listPhotos(groupId = "", options: ListPhotosOptions = {}):
           },
           keyOf: (photo) => photo.name,
           assertCurrent,
+          previewLimit: PHOTO_PAGE_SIZE,
           onProgress: publishProgress,
         });
       } catch (error) {
@@ -507,9 +567,10 @@ export async function listPhotos(groupId = "", options: ListPhotosOptions = {}):
 
   const photos = await fetchPagedList();
   assertCurrent();
-  if (key) {
-    writeMemoryPhotoListCache(key, photos);
-    void writePhotoListCache(key, photos, cacheGeneration);
+  if (key && photos !== previous?.value) {
+    const entry = { value: photos, cachedAt: Date.now(), version };
+    writeMemoryPhotoListCache(key, entry);
+    void writePhotoListCache(key, entry, cacheGeneration);
   }
   return photos;
 }

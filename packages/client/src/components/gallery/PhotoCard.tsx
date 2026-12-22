@@ -209,8 +209,8 @@ function PhotoCard({
     ? retryStaticAnimatedSrc
     : retryOriginalImageUrl;
   const selectionMode = onSelect !== undefined;
-  const gifInteractionBlocked = selectionMode || interactionDisabled;
-  const gifUsesOriginal = isGif && !gifPaused && !gifInteractionBlocked;
+  const actionsBlocked = selectionMode || interactionDisabled;
+  const gifUsesOriginal = isGif && !gifPaused && !actionsBlocked;
   const coverDeadlineSources = isAudio || (isVideo && !useVideoThumb) || gifUsesOriginal
     ? null
     : useVideoThumb
@@ -551,7 +551,7 @@ function PhotoCard({
   // to avoid cross-origin (CORS) security errors on Azure SAS URLs.
   const toggleGifPause = (e: React.MouseEvent) => {
     e.stopPropagation();
-    if (gifInteractionBlocked) return;
+    if (actionsBlocked) return;
     setImgLoaded(false);
     setGifPaused((paused) => !paused);
   };
@@ -575,11 +575,9 @@ function PhotoCard({
     selected: !!selected,
   };
   const groupLabel = getPhotoCardGroupLabel(labelInput);
-  const primaryActionLabel = photoCoverFailed
-    ? clientCoverUnavailable
-      ? getPhotoPrimaryActionLabel(labelInput)
-      : `重试加载 ${displayName} 封面`
-    : clientCoverNeedsCapture
+  const primaryActionLabel = !selectionMode && photoCoverFailed && !clientCoverUnavailable
+    ? `重试加载 ${displayName} 封面`
+    : !selectionMode && clientCoverNeedsCapture
       ? `为 ${displayName} 生成封面`
       : getPhotoPrimaryActionLabel(labelInput);
   const descriptionId = useId();
@@ -708,8 +706,8 @@ function PhotoCard({
   }, [ctxMenu]);
 
   useEffect(() => {
-    if (isGif && gifInteractionBlocked) setGifPaused(true);
-  }, [gifInteractionBlocked, isGif]);
+    if (isGif && actionsBlocked) setGifPaused(true);
+  }, [actionsBlocked, isGif]);
 
   useEffect(() => {
     if (!ctxMenu || (!interactionDisabled && !selectionMode)) return;
@@ -747,14 +745,6 @@ function PhotoCard({
           openContextMenu(e.clientX, e.clientY, e.currentTarget);
         }}
       >
-        {onSelect !== undefined && (
-          <div
-            className={`photo-select-badge${selected ? " photo-select-badge--on" : ""}`}
-            aria-hidden="true"
-          >
-            {selected ? "✓" : ""}
-          </div>
-        )}
         <button
           ref={primaryActionRef}
           type="button"
@@ -833,7 +823,7 @@ function PhotoCard({
                   ? retryGifDisplaySrc
                   : coverAttemptSourceReady
                     ? (coverAttemptSource ?? (isGif
-                      ? (gifInteractionBlocked ? retryStaticAnimatedSrc : retryGifDisplaySrc)
+                      ? (actionsBlocked ? retryStaticAnimatedSrc : retryGifDisplaySrc)
                       : retryStaticAnimatedSrc))
                     : BLANK_GIF}
                 alt=""
@@ -926,79 +916,82 @@ function PhotoCard({
             {videoRepairStatus}
           </span>
         )}
-        {!selectionMode && !interactionDisabled && (
-          <div className="photo-card-controls">
-            {isGif && (
-              gifPaused ? (
-                <button
-                  type="button"
-                  className="gif-play-center-btn"
-                  onClick={toggleGifPause}
-                  aria-label={`继续播放动图 ${displayName}`}
-                  title="继续播放"
-                >
-                  <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                    <path d="M8 5v14l11-7z" />
-                  </svg>
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  className="gif-pause-corner-btn"
-                  onClick={toggleGifPause}
-                  aria-label={`暂停动图 ${displayName}`}
-                  title="暂停动图"
-                >
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                    <path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z" />
-                  </svg>
-                </button>
-            )
+        {/* Keep the natural action-row height, including wrapped controls on narrow cards. */}
+        <div className="photo-card-controls" aria-hidden={actionsBlocked || undefined}>
+          {selectionMode && (
+            <span className="photo-selection-label">
+              <span className={`photo-select-badge${selected ? " photo-select-badge--on" : ""}`}>
+                {selected ? "✓" : ""}
+              </span>
+              {selected ? "已选中" : "选择"}
+            </span>
           )}
-            {onMoveRequest && (
-                <button
-                  type="button"
-                  className="move-btn"
-                  aria-label={getPhotoActionLabel("move", displayName)}
-                  title="移动照片"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onMoveRequest();
-                  }}
-                >
-                  <PhotoIcon name="move" />
-                </button>
-            )}
-            {onToggleFavorite && (
-                <button
-                  type="button"
-                  className={`favorite-btn${photo.favorite ? " favorite-btn--on" : ""}`}
-                  aria-label={getPhotoActionLabel(photo.favorite ? "unfavorite" : "favorite", displayName)}
-                  aria-pressed={!!photo.favorite}
-                  title={photo.favorite ? "取消收藏" : "收藏"}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onToggleFavorite(!photo.favorite);
-                  }}
-                >
-                  <PhotoIcon name="favorite" filled={photo.favorite} />
-                </button>
-            )}
+          {isGif && (
             <button
-                type="button"
-                className="delete-btn"
-                aria-label={getPhotoActionLabel("delete", displayName)}
-                title="删除照片"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  deleteDialogTriggerRef.current = e.currentTarget;
-                  setShowConfirm(true);
-                }}
-              >
-                <PhotoIcon name="trash" />
+              type="button"
+              className={gifPaused ? "gif-play-center-btn" : "gif-pause-corner-btn"}
+              disabled={actionsBlocked}
+              onClick={toggleGifPause}
+              aria-label={`${gifPaused ? "继续播放" : "暂停"}动图 ${displayName}`}
+              title={gifPaused ? "继续播放" : "暂停动图"}
+            >
+              {gifPaused ? (
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                  <path d="M8 5v14l11-7z" />
+                </svg>
+              ) : (
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                  <path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z" />
+                </svg>
+              )}
             </button>
-          </div>
-        )}
+          )}
+          {onMoveRequest && (
+            <button
+              type="button"
+              className="move-btn"
+              disabled={actionsBlocked}
+              aria-label={getPhotoActionLabel("move", displayName)}
+              title="移动照片"
+              onClick={(e) => {
+                e.stopPropagation();
+                onMoveRequest();
+              }}
+            >
+              <PhotoIcon name="move" />
+            </button>
+          )}
+          {onToggleFavorite && (
+            <button
+              type="button"
+              className={`favorite-btn${photo.favorite ? " favorite-btn--on" : ""}`}
+              disabled={actionsBlocked}
+              aria-label={getPhotoActionLabel(photo.favorite ? "unfavorite" : "favorite", displayName)}
+              aria-pressed={!!photo.favorite}
+              title={photo.favorite ? "取消收藏" : "收藏"}
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleFavorite(!photo.favorite);
+              }}
+            >
+              <PhotoIcon name="favorite" filled={photo.favorite} />
+            </button>
+          )}
+          <button
+            type="button"
+            className="delete-btn"
+            disabled={actionsBlocked}
+            aria-label={getPhotoActionLabel("delete", displayName)}
+            title="删除照片"
+            onClick={(e) => {
+              e.stopPropagation();
+              deleteDialogTriggerRef.current = e.currentTarget;
+              setShowConfirm(true);
+            }}
+          >
+            <PhotoIcon name="trash" />
+          </button>
+        </div>
       </div>
 
       {showConfirm && createPortal(

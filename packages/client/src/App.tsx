@@ -3,15 +3,28 @@ import AuthPage from "./components/auth/AuthPage";
 import ErrorBoundary from "./components/shared/ErrorBoundary";
 import { AuthProvider, useAuth } from "./contexts/AuthContext";
 import { ToastProvider } from "./contexts/ToastContext";
+import { setDangerousOperationActivity } from "./pwa/dangerousOperationGate";
 import { reportLazyBoundaryFailure } from "./pwa/deploymentRecovery";
 import { getToken, preloadApiHedgePolicy } from "./services/http";
 
 let authenticatedAppPromise: Promise<typeof import("./AuthenticatedApp")> | undefined;
 
 function loadAuthenticatedApp() {
-  void preloadApiHedgePolicy().catch(reportLazyBoundaryFailure);
-  authenticatedAppPromise ??= import("./AuthenticatedApp");
+  if (!authenticatedAppPromise) {
+    void preloadApiHedgePolicy().catch(reportLazyBoundaryFailure);
+    authenticatedAppPromise = import("./AuthenticatedApp");
+    void authenticatedAppPromise.catch(reportLazyBoundaryFailure);
+  }
   return authenticatedAppPromise;
+}
+
+let authSequence = 0;
+function beginAuthIntent() {
+  // A missing preload must not navigate away before the form saves its session.
+  const operation = `auth:${++authSequence}`;
+  setDangerousOperationActivity(operation, true, "正在验证账号");
+  void loadAuthenticatedApp();
+  return () => setDangerousOperationActivity(operation, false, "");
 }
 
 if (getToken()) void loadAuthenticatedApp();
@@ -41,7 +54,7 @@ function App() {
           recovery
           onError={reportLazyBoundaryFailure}
         >
-          <AuthPage onAuthIntent={() => { void loadAuthenticatedApp(); }} />
+          <AuthPage onAuthIntent={beginAuthIntent} />
         </ErrorBoundary>
       ) : (
         <ErrorBoundary

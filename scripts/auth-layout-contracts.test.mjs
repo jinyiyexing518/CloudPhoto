@@ -185,6 +185,7 @@ async function loadRegisterLoader({ suppressedPreloadFailure = false } = {}) {
     "export default function PasswordField() { return null; }",
   );
   const errorBoundaryUrl = moduleUrl(`
+    export default function ErrorBoundary() { return null; }
     export function renderErrorFallback(...args) {
       return { type: "error-fallback", args };
     }

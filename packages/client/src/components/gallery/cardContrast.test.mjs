@@ -104,7 +104,7 @@ test("card focus, selection, and media badges preserve non-text and small-text c
   for (const [label, selector, property, background, minimum] of [
     ["photo primary focus", ".photo-card-primary:focus-visible", "outline", white, 3],
     ["photo action focus", ".photo-card-controls button:focus-visible", "outline", white, 3],
-    ["selected photo outline", ".photo-card--selected", "outline", white, 3],
+    ["selected photo outline", ".photo-card--selected .photo-card-primary::after", "outline", white, 3],
     ["unselected badge boundary", ".photo-select-badge", "border", white, 3],
     ["selected badge fill", ".photo-select-badge--on", "background", white, 3],
     ["folder primary focus", ".folder-card-open:focus-visible", "outline", white, 3],

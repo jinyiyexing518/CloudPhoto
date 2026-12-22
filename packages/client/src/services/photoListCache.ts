@@ -23,13 +23,21 @@ const CACHE_PATH =
 const CACHE_MAX_AGE_MS = 60 * 60 * 1000;
 const CACHE_MAX_ENTRIES = 24;
 const CACHED_AT_HEADER = "x-cloudphoto-cached-at";
+const CATALOG_TAG_HEADER = "x-cloudphoto-catalog-tag";
+const REVISION_HEADER = "x-cloudphoto-catalog-revision";
 
-interface MemoryEntry {
-  cachedAt: number;
-  value: unknown[];
+export interface PhotoListVersion {
+  tag: string;
+  revision: number;
 }
 
-const memoryPhotoLists = new Map<string, MemoryEntry>();
+export interface PhotoListEntry<T> {
+  cachedAt: number;
+  value: T[];
+  version?: PhotoListVersion;
+}
+
+const memoryPhotoLists = new Map<string, PhotoListEntry<unknown>>();
 const persistentWriteChains = new Map<string, Promise<void>>();
 registerPrivatePhotoCacheReset(() => memoryPhotoLists.clear());
 
@@ -39,7 +47,8 @@ function cacheUrl(key: string): string | null {
 }
 
 function isFresh(cachedAt: number): boolean {
-  return Number.isFinite(cachedAt) && Date.now() - cachedAt <= CACHE_MAX_AGE_MS;
+  const age = Date.now() - cachedAt;
+  return Number.isFinite(age) && age >= 0 && age <= CACHE_MAX_AGE_MS;
 }
 
 function trimMemoryCache(): void {
@@ -53,20 +62,18 @@ function trimMemoryCache(): void {
   }
 }
 
-export function readMemoryPhotoListCache<T>(key: string): T[] | null {
+export function readMemoryPhotoListCache<T>(key: string): PhotoListEntry<T> | null {
   trimMemoryCache();
   const entry = memoryPhotoLists.get(key);
   if (!entry) return null;
   memoryPhotoLists.delete(key);
   memoryPhotoLists.set(key, entry);
-  return entry.value as T[];
+  return entry as PhotoListEntry<T>;
 }
 
-export function writeMemoryPhotoListCache<T>(key: string, value: T[]): void {
+export function writeMemoryPhotoListCache<T>(key: string, entry: PhotoListEntry<T>): void {
   memoryPhotoLists.delete(key);
-  if (value.length > 0) {
-    memoryPhotoLists.set(key, { cachedAt: Date.now(), value });
-  }
+  if (entry.value.length > 0) memoryPhotoLists.set(key, entry);
   trimMemoryCache();
 }
 
@@ -90,7 +97,7 @@ async function prunePersistentCache(cache: Cache): Promise<void> {
 export async function readPhotoListCache<T>(
   key: string,
   expectedGeneration = getPrivatePhotoCacheGeneration(),
-): Promise<T[] | null> {
+): Promise<PhotoListEntry<T> | null> {
   const url = cacheUrl(key);
   if (!url) return null;
 
@@ -102,9 +109,13 @@ export async function readPhotoListCache<T>(
     if (expectedGeneration !== getPrivatePhotoCacheGeneration()) return null;
     const cache = await window.caches.open(PHOTO_LIST_CACHE_NAME);
     if (expectedGeneration !== getPrivatePhotoCacheGeneration()) return null;
-    await prunePersistentCache(cache);
     const response = await cache.match(url);
     if (!response) return null;
+    const cachedAt = Number(response.headers.get(CACHED_AT_HEADER));
+    if (!isFresh(cachedAt)) {
+      await cache.delete(url);
+      return null;
+    }
 
     const value: unknown = await response.json();
     if (expectedGeneration !== getPrivatePhotoCacheGeneration()) return null;
@@ -112,7 +123,13 @@ export async function readPhotoListCache<T>(
       await cache.delete(url);
       return null;
     }
-    return value as T[];
+    // Older v2 entries still provide a first paint, but cannot validate a catalog.
+    const tag = response.headers.get(CATALOG_TAG_HEADER);
+    const revision = Number(response.headers.get(REVISION_HEADER) ?? NaN);
+    const version = tag && /^[\w-]{43}$/.test(tag) && Number.isSafeInteger(revision) && revision >= 0
+      ? { tag, revision }
+      : undefined;
+    return { value, cachedAt, version };
   } catch (error) {
     console.warn("读取照片列表缓存失败:", error);
     return null;
@@ -121,7 +138,7 @@ export async function readPhotoListCache<T>(
 
 export async function writePhotoListCache<T>(
   key: string,
-  value: T[],
+  entry: PhotoListEntry<T>,
   expectedGeneration = getPrivatePhotoCacheGeneration(),
 ): Promise<void> {
   const url = cacheUrl(key);
@@ -138,6 +155,7 @@ export async function writePhotoListCache<T>(
       if (expectedGeneration !== getPrivatePhotoCacheGeneration()) return;
       const cache = await window.caches.open(PHOTO_LIST_CACHE_NAME);
       if (expectedGeneration !== getPrivatePhotoCacheGeneration()) return;
+      const { value, version, cachedAt } = entry;
       if (value.length === 0) {
         await cache.delete(url);
         return;
@@ -147,7 +165,11 @@ export async function writePhotoListCache<T>(
         new Response(JSON.stringify(value), {
           headers: {
             "Content-Type": "application/json",
-            [CACHED_AT_HEADER]: String(Date.now()),
+            [CACHED_AT_HEADER]: String(cachedAt),
+            ...(version && {
+              [CATALOG_TAG_HEADER]: version.tag,
+              [REVISION_HEADER]: String(version.revision),
+            }),
           },
         }),
       );

@@ -28,9 +28,10 @@ const VIDEO_COVER_REPAIR_IDLE_TIMEOUT_MS = 2_000;
 const VIDEO_COVER_ANALYSIS_SIZE = 32;
 const videoCoverBrokenRegistry = new VideoCoverBrokenRegistry();
 
-interface NetworkInformationLike extends EventTarget {
+interface NetworkInformationLike {
   effectiveType?: string;
   saveData?: boolean;
+  addEventListener?: EventTarget["addEventListener"];
 }
 
 function networkInformation(): NetworkInformationLike | undefined {
@@ -257,7 +258,7 @@ if (typeof window !== "undefined") {
   const handleNetworkChange = () => videoCoverRepairQueue.networkChanged();
   window.addEventListener("online", handleNetworkChange);
   window.addEventListener("offline", handleNetworkChange);
-  networkInformation()?.addEventListener("change", handleNetworkChange);
+  networkInformation()?.addEventListener?.("change", handleNetworkChange);
   subscribeToAuthChanges(() => {
     videoCoverRepairQueue.reset();
     videoCoverBrokenRegistry.reset();
@@ -309,7 +310,7 @@ export function useVideoCoverRepair(photo: Photo) {
     subscriptionRef.current = subscription;
 
     const target = targetRef.current;
-    if (!target) {
+    if (!target || typeof IntersectionObserver === "undefined") {
       return () => {
         subscription.dispose();
         subscriptionRef.current = null;

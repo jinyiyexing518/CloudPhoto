@@ -2837,6 +2837,7 @@
 .folder-show-more-btn {
   display: block;
   width: 100%;
+  min-height: 44px;
   margin-top: 8px;
   padding: 10px 16px;
   background: #f0f7ff;
@@ -4556,6 +4557,7 @@
 }
 
 .photo-card-controls {
+  position: relative;
   display: flex;
   flex-wrap: wrap;
   justify-content: flex-end;
@@ -4576,6 +4578,18 @@
 .photo-card-controls button:focus-visible {
   outline: 3px solid #005a9e;
   outline-offset: -3px;
+}
+
+.photo-card-controls[aria-hidden="true"] button {
+  visibility: hidden;
+}
+
+/* The native selection button owns the footer hit area too. */
+.photo-card-primary[aria-pressed]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
 }
 
 .photo-name {
@@ -5141,8 +5155,8 @@
 
 /* Large circular play button — shown centered when GIF is paused */
 .gif-play-center-btn {
-  width: 52px;
-  height: 52px;
+  width: 44px;
+  height: 44px;
   border-radius: 50%;
   background: rgba(0, 0, 0, 0.6);
   border: 2px solid rgba(255, 255, 255, 0.82);
@@ -7017,12 +7031,30 @@
 /* ── Batch selection ─────────────────────────────────────────────────── */
 .gallery-batch-toolbar {
   display: flex;
-  flex-wrap: wrap;
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
+  scrollbar-width: none;
+  white-space: nowrap;
+  min-width: 0;
   gap: 8px;
   padding: 0;
   margin: 0 0 6px;
   align-items: center;
   min-height: 0;
+}
+
+.gallery-batch-toolbar::-webkit-scrollbar { display: none; }
+.gallery-batch-toolbar > * { flex-shrink: 0; }
+.gallery-batch-toolbar > :focus-visible { outline-offset: -3px; }
+.gallery-batch-toolbar .modal-move-select {
+  flex: none;
+  max-width: min(60vw, 220px);
+  min-height: 44px;
+}
+.gallery-batch-toolbar .gallery-summary-bar {
+  flex-shrink: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .gallery-batch-toolbar--folder {
@@ -7048,6 +7080,7 @@
   color: #555;
 }
 .batch-delete-btn {
+  min-height: 44px;
   padding: 5px 14px;
   border-radius: 16px;
   border: 1.5px solid #d93025;
@@ -7087,18 +7120,33 @@
 }
 
 /* Selected card highlight */
-.photo-card--selected {
-  outline: 2.5px solid #0078d4;
+.photo-card--selected .photo-card-primary::after {
+  border-radius: 14px;
+  outline: 2px solid #0078d4;
   outline-offset: -2px;
 }
+.moments-card .photo-card--selected .photo-card-primary::after {
+  border-radius: 0;
+}
 
-/* Selection badge (top-left circle) */
-.photo-select-badge {
+.photo-selection-label {
   position: absolute;
-  top: 6px;
-  left: 6px;
-  width: 22px;
-  height: 22px;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: #52647a;
+}
+.photo-card--selected .photo-selection-label {
+  background: #eef6ff;
+  color: #005a9e;
+}
+.photo-select-badge {
+  width: 19px;
+  height: 19px;
   border-radius: 50%;
   background: #fff;
   border: 2px solid #5f6368;
@@ -7107,8 +7155,6 @@
   justify-content: center;
   font-size: 0.75rem;
   font-weight: 700;
-  z-index: 2;
-  pointer-events: none;
   transition: background 0.15s, border-color 0.15s;
   pointer-events: none;
 }

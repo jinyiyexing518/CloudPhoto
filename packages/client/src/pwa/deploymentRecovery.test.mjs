@@ -103,6 +103,10 @@ function createFixture({
     gate,
     storage,
     target,
+    goOffline() {
+      currentlyOnline = false;
+      target.dispatchEvent(new Event("offline"));
+    },
     goOnline() {
       currentlyOnline = true;
       target.dispatchEvent(new Event("online"));
@@ -195,7 +199,8 @@ test("old FolderView hash 404 performs one update-aware hard refresh", async () 
   );
 });
 
-test("a timed-out worker preparation leaves stale-chunk recovery actionable without refreshing", async () => {
+test("a timed-out worker preparation leaves stale-chunk recovery actionable without refreshing", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   const pwaWindow = new EventTarget();
   pwaWindow.__CF_SW_REGISTRATION__ = {
     update: async () => new Promise(() => {}),
@@ -209,7 +214,9 @@ test("a timed-out worker preparation leaves stale-chunk recovery actionable with
   fixture.target.dispatchEvent(new FakePreloadErrorEvent(
     new TypeError(`Failed to fetch dynamically imported module: ${OLD_FOLDER_CHUNK}`),
   ));
-  await new Promise((resolve) => setTimeout(resolve, 1_650));
+  t.mock.timers.tick(6_000);
+  t.mock.timers.reset();
+  await flushRecovery();
 
   assert.equal(fixture.calls.prepareUpdate, 1);
   assert.equal(fixture.calls.hardRefresh, 0);
@@ -291,6 +298,23 @@ test("offline recovery waits for online and updater absence still allows a hard 
   await flushRecovery();
 
   assert.equal(fixture.calls.prepareUpdate, 0);
+  assert.equal(fixture.calls.hardRefresh, 1);
+});
+
+test("a connection lost while preparing the worker defers the network reload", async () => {
+  const fixture = createFixture({
+    onPrepare: () => {
+      if (fixture.calls.prepareUpdate === 1) fixture.goOffline();
+    },
+  });
+  fixture.target.dispatchEvent(new FakePreloadErrorEvent(
+    new TypeError(`Failed to fetch dynamically imported module: ${OLD_FOLDER_CHUNK}`),
+  ));
+  await flushRecovery();
+  assert.equal(fixture.calls.hardRefresh, 0);
+  assert.equal(fixture.coordinator.getState().status, "blocked-offline");
+  fixture.goOnline();
+  await flushRecovery();
   assert.equal(fixture.calls.hardRefresh, 1);
 });
 

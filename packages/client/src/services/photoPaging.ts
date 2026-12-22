@@ -4,6 +4,7 @@ export interface CursorPage<T> {
   done: boolean;
   revision: number;
   total: number;
+  catalogTag?: string;
 }
 
 export interface PagedCollectionProgress<T> {
@@ -41,6 +42,8 @@ export async function loadPagedCollection<T>(input: {
   keyOf: (item: T) => string;
   assertCurrent?: () => void;
   onProgress?: (progress: PagedCollectionProgress<T>) => void;
+  /** Limit intermediate preview copies; the completed page always carries the full collection. */
+  previewLimit?: number;
   maxPages?: number;
 }): Promise<T[]> {
   const items: T[] = [];
@@ -99,7 +102,7 @@ export async function loadPagedCollection<T>(input: {
     }
 
     input.onProgress?.({
-      items: [...items],
+      items: page.done ? items : items.slice(0, input.previewLimit),
       complete: page.done,
       loaded: items.length,
       total: total!,

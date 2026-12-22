@@ -65,7 +65,8 @@ export function subscribeToMediaQueryChanges(
     query.addListener(listener);
     return () => query.removeListener?.(listener);
   }
-  throw new Error("This browser does not expose a compatible display-mode change listener");
+  // Embedded browsers may expose the initial display mode without change events.
+  return () => {};
 }
 
 export function detectPwaInstallPlatform(
@@ -229,7 +230,7 @@ export function initializePwaInstallController(): PwaInstallController {
     __CF_PWA__?: Event;
     __CF_PWA_INSTALLED__?: boolean;
   };
-  const displayModeQuery = window.matchMedia("(display-mode: standalone)");
+  const displayModeQuery = window.matchMedia?.("(display-mode: standalone)") ?? { matches: false };
   browserController ??= createPwaInstallController({
     eventTarget: window,
     displayModeQuery,

@@ -1,5 +1,5 @@
 /**
- * Authentication API — login, register, profile, admin management.
+ * Authentication API — login, session restoration and profile.
  *
  * All HTTP calls use the shared `fetchWithTimeout` + `authHeaders` from http.ts
  * so token refresh and auto-logout are handled transparently.
@@ -66,21 +66,6 @@ export async function getMeApi(signal?: AbortSignal): Promise<AuthUser> {
   return res.json() as Promise<AuthUser>;
 }
 
-export async function addAdminApi(data: {
-  email?: string;
-  username?: string;
-}): Promise<void> {
-  const res = await fetchWithTimeout(`${API_BASE}/auth/admins`, {
-    method: "POST",
-    headers: authHeaders({ "Content-Type": "application/json" }),
-    body: JSON.stringify(data),
-  });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({ error: "Failed" }));
-    throw new Error((err as { error?: string }).error ?? "Failed to add admin");
-  }
-}
-
 export async function updateProfileApi(data: {
   displayName: string;
 }): Promise<AuthResponse> {
@@ -94,19 +79,4 @@ export async function updateProfileApi(data: {
     throw new Error((err as { error?: string }).error ?? "Failed to update profile");
   }
   return res.json() as Promise<AuthResponse>;
-}
-
-export async function changePasswordApi(data: {
-  currentPassword: string;
-  newPassword: string;
-}): Promise<void> {
-  const res = await fetchWithTimeout(`${API_BASE}/auth/change-password`, {
-    method: "POST",
-    headers: authHeaders({ "Content-Type": "application/json" }),
-    body: JSON.stringify(data),
-  });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({ error: "Failed" }));
-    throw new Error((err as { error?: string }).error ?? "Failed to change password");
-  }
 }

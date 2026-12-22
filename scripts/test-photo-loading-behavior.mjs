@@ -128,6 +128,26 @@ const photoPaging = await importTypeScript("packages/client/src/services/photoPa
 }
 
 {
+  const progress = [];
+  const result = await photoPaging.loadPagedCollection({
+    previewLimit: 2,
+    fetchPage: async cursor => {
+      const start = Number(cursor);
+      const done = start === 4;
+      return {
+        items: [start, start + 1], done, total: 6, revision: 2,
+        nextCursor: done ? null : String(start + 2),
+      };
+    },
+    keyOf: item => String(item),
+    onProgress: page => progress.push([page.loaded, page.items]),
+  });
+  assert.deepEqual(progress, [[2, [0, 1]], [4, [0, 1]], [6, result]],
+    "intermediate paints must not copy the entire growing library");
+  assert.deepEqual(result, [0, 1, 2, 3, 4, 5]);
+}
+
+{
   let current = true;
   let requests = 0;
   await assert.rejects(
@@ -1279,38 +1299,43 @@ assert.equal(
   "the first visit must report a real cache miss",
 );
 const generation = listCache.getPrivatePhotoCacheGeneration();
+const cacheEntry = (value) => ({ value, cachedAt: Date.now() });
 const olderWrite = listCache.writePhotoListCache(
   "ordered",
-  [{ version: "old" }],
+  cacheEntry([{ version: "old" }]),
   generation,
 );
 const newerWrite = listCache.writePhotoListCache(
   "ordered",
-  [{ version: "new" }],
+  cacheEntry([{ version: "new" }]),
   generation,
 );
 await Promise.all([olderWrite, newerWrite]);
 assert.deepEqual(
-  await listCache.readPhotoListCache("ordered"),
+  (await listCache.readPhotoListCache("ordered"))?.value,
   [{ version: "new" }],
   "later Cache Storage writes must win regardless of put latency",
 );
 assert.deepEqual(delays, [25, 0], "writes should execute in call order");
-await listCache.writePhotoListCache(
-  "persisted-refresh",
-  [{ version: "cached-first-paint" }],
-  generation,
-);
+const persisted = {
+  ...cacheEntry([{ version: "cached-first-paint" }]),
+  version: { tag: "A".repeat(43), revision: 15 },
+};
+await listCache.writePhotoListCache("persisted-refresh", persisted, generation);
 assert.deepEqual(
   await listCache.readPhotoListCache("persisted-refresh"),
-  [{ version: "cached-first-paint" }],
-  "a refresh must restore its persisted list before network revalidation",
+  persisted,
+  "a refresh must restore the original timestamp and version together with the list",
 );
+listCache.writeMemoryPhotoListCache("aging", { ...persisted, cachedAt: Date.now() - 3_601_000 });
+assert.equal(listCache.readMemoryPhotoListCache("aging"), null, "an expired list cannot be revalidated");
+listCache.writeMemoryPhotoListCache("future", { ...persisted, cachedAt: Date.now() + 60_000 });
+assert.equal(listCache.readMemoryPhotoListCache("future"), null, "clock skew must not extend the cache lifetime");
 
 const staleGeneration = listCache.getPrivatePhotoCacheGeneration();
 const staleWrite = listCache.writePhotoListCache(
   "cleared",
-  [{ version: "old" }],
+  cacheEntry([{ version: "old" }]),
   staleGeneration,
 );
 await listCache.invalidatePhotoListCaches();
@@ -1328,7 +1353,7 @@ await listCache.preparePrivatePhotoCachesForScope(adminOwner);
 const adminGeneration = listCache.getPrivatePhotoCacheGeneration();
 await listCache.writePhotoListCache(
   policy.privatePhotoListCacheKey("group-a", adminOwner),
-  [{ version: "admin-list" }],
+  cacheEntry([{ version: "admin-list" }]),
   adminGeneration,
 );
 availableCacheNames.add("photo-media-v1");
@@ -1346,7 +1371,7 @@ assert(availableCacheNames.has("workbox-precache-v2"), "role downgrade must pres
 const viewerGeneration = listCache.getPrivatePhotoCacheGeneration();
 await listCache.writePhotoListCache(
   policy.privatePhotoListCacheKey("", viewerOwner),
-  [{ version: "viewer-list" }],
+  cacheEntry([{ version: "viewer-list" }]),
   viewerGeneration,
 );
 availableCacheNames.add("photo-media-v1");
@@ -1362,8 +1387,13 @@ assert(availableCacheNames.has("workbox-precache-v2"), "account switch must pres
 const logoutGeneration = listCache.getPrivatePhotoCacheGeneration();
 await listCache.writePhotoListCache(
   policy.privatePhotoListCacheKey("", otherOwner),
-  [{ version: "other-list" }],
+  cacheEntry([{ version: "other-list" }]),
   logoutGeneration,
+);
+assert.equal(
+  (await listCache.readPhotoListCache(policy.privatePhotoListCacheKey("", otherOwner)))?.value.length,
+  1,
+  "the private list must exist before testing logout",
 );
 availableCacheNames.add("photo-media-v1");
 await listCache.clearPrivatePhotoCaches();

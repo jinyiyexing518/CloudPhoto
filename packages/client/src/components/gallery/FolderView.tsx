@@ -14,7 +14,7 @@ import {
   updatePhotoGps,
   fetchMotionVideoBlob,
 } from "../../services/photoApi";
-import { GALLERY_EAGER_MEDIA_COUNT } from "@cloudphoto/algorithm";
+import { DEFAULT_PAGE_SIZE, GALLERY_EAGER_MEDIA_COUNT, SCROLL_SENTINEL_MARGIN } from "@cloudphoto/algorithm";
 import {
   addRecentShareLink,
   captureRecentShareLinksContext,
@@ -934,10 +934,9 @@ function FolderContent({
   const touchStartX = useRef<number | null>(null);
   const [isDragOver, setIsDragOver] = useState(false);
   const [uploadSubject, setUploadSubject] = useState("");
-  // Limit initial photo count to FOLDER_PHOTO_PREVIEW; expand on demand.
-  // select-mode always shows all photos so multi-select works correctly.
-  const FOLDER_PHOTO_PREVIEW = 6;
-  const [showAllPhotos, setShowAllPhotos] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const [renderLimit, setRenderLimit] = useState(DEFAULT_PAGE_SIZE);
+  const moreRef = useRef<HTMLButtonElement>(null);
 
   // Modal state
   const [selectedIdx, setSelectedIdx] = useState<number | null>(null);
@@ -1045,9 +1044,27 @@ function FolderContent({
 
   // Batch selection
   const [selectMode, setSelectMode] = useState(false);
-  // select-mode always shows all photos so the full list is selectable
-  const displayedPhotos = (showAllPhotos || selectMode) ? directPhotos : directPhotos.slice(0, FOLDER_PHOTO_PREVIEW);
-  const hiddenCount = directPhotos.length - FOLDER_PHOTO_PREVIEW;
+  // Only the DOM is windowed; selection, mutations and navigation use directPhotos.
+  const browsing = expanded || selectMode;
+  const displayedPhotos = directPhotos.slice(0, browsing ? renderLimit : GALLERY_EAGER_MEDIA_COUNT);
+  const hiddenCount = directPhotos.length - displayedPhotos.length;
+  const loadMore = useCallback(() => {
+    if (browsing) setRenderLimit(renderLimit + DEFAULT_PAGE_SIZE);
+    else setExpanded(true);
+  }, [browsing, renderLimit]);
+  useEffect(() => {
+    const button = moreRef.current;
+    if (!button || !browsing || !hiddenCount || batchMutationBusy || typeof IntersectionObserver === "undefined") return;
+    let active = true;
+    const observer = new IntersectionObserver(entries => {
+      if (active && entries.some(entry => entry.isIntersecting)) loadMore();
+    }, { rootMargin: SCROLL_SENTINEL_MARGIN });
+    observer.observe(button);
+    return () => {
+      active = false;
+      observer.disconnect();
+    };
+  }, [browsing, hiddenCount, loadMore, batchMutationBusy]);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [batchMoveTo, setBatchMoveTo] = useState(MOVE_UNSELECTED);
   const exitSelectMode = () => { setSelectMode(false); setSelected(new Set()); setBatchMoveTo(MOVE_UNSELECTED); };
@@ -1084,6 +1101,7 @@ function FolderContent({
   }
 
   const selectedTotalSize = useMemo(() => {
+    if (!selected.size) return "";
     const bytes = directPhotos.filter((p) => selected.has(p.name)).reduce((sum, p) => sum + (p.size ?? 0), 0);
     if (bytes === 0) return "";
     if (bytes < 1024) return `${bytes} B`;
@@ -1664,6 +1682,7 @@ function FolderContent({
           onConfirmDelete={handleBatchDelete}
           extraToolbarActions={
             <>
+              {selectMode && hiddenCount > 0 && <span className="batch-count">文件夹共 {directPhotos.length} 张</span>}
               {selectMode && selected.size > 0 && (
                 <>
                   <select
@@ -1718,7 +1737,6 @@ function FolderContent({
           );
         })}
 
-        {/* Photos — limited to FOLDER_PHOTO_PREVIEW unless expanded */}
         {displayedPhotos.map((photo, index) => (
           <PhotoCard
             key={photo.name}
@@ -1728,10 +1746,10 @@ function FolderContent({
             onDelete={() => onDelete(photo.name)}
             onToggleFavorite={(next) => { void onToggleFavorite(photo.name, next); }}
             onThumbnailUpdate={onThumbnailUpdate}
-            onMoveRequest={!selectMode ? () => {
+            onMoveRequest={() => {
               setQuickMovePhoto(photo);
               setQuickMoveTo(MOVE_UNSELECTED);
-            } : undefined}
+            }}
             selected={selectMode ? selected.has(photo.name) : undefined}
             onSelect={selectMode ? (e) => {
               e.stopPropagation();
@@ -1783,13 +1801,15 @@ function FolderContent({
         </div>
       </div>
 
-      {/* Show-more row: visible when photos are capped and not in select mode */}
-      {!showAllPhotos && !selectMode && hiddenCount > 0 && (
+      {hiddenCount > 0 && (
         <button
+          type="button"
+          ref={moreRef}
           className="folder-show-more-btn"
-          onClick={() => setShowAllPhotos(true)}
+          disabled={batchMutationBusy}
+          onClick={loadMore}
         >
-          查看剩余 {hiddenCount} 张照片
+          {browsing ? `加载更多（已显示 ${displayedPhotos.length} / ${directPhotos.length} 张）` : `查看剩余 ${hiddenCount} 张照片`}
         </button>
       )}
 

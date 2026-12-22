@@ -48,7 +48,8 @@ test("returns missing-updater when updater is unavailable", async () => {
   assert.equal(await activatePwaUpdate(fakeWindow), "missing-updater");
 });
 
-test("a stalled updater reports timeout without refreshing the stale client", async () => {
+test("a stalled updater reports timeout without refreshing the stale client", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   const fakeWindow = new FakePwaWindow();
   let refreshes = 0;
   fakeWindow.__CF_SW_REGISTRATION__ = {
@@ -60,14 +61,36 @@ test("a stalled updater reports timeout without refreshing the stale client", as
     refreshes += 1;
   };
 
-  assert.equal(await activatePwaUpdate(fakeWindow), "timed-out");
+  const result = activatePwaUpdate(fakeWindow);
+  t.mock.timers.tick(6_000);
+  assert.equal(await result, "timed-out");
   assert.equal(refreshes, 0);
 });
 
-test("updates and explicitly activates a waiting worker before refresh", async () => {
+test("a delayed update check can finish, but a new transfer prevents worker activation", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const target = new FakePwaWindow();
+  const update = Promise.withResolvers();
+  const registration = { update: () => update.promise, waiting: null };
+  target.__CF_SW_REGISTRATION__ = registration;
+  target.__CF_SW_CONTAINER__ = new EventTarget();
+  const result = activatePwaUpdate(target);
+  t.mock.timers.tick(2_000);
+  registration.waiting = { postMessage: () => assert.fail("active transfer") };
+  setDangerousOperationActivity("during-update", true, "uploading");
+  try {
+    update.resolve();
+    assert.equal(await result, "blocked-transferring");
+  } finally {
+    setDangerousOperationActivity("during-update", false, "");
+  }
+});
+
+test("activates an already waiting worker without another network update check", async () => {
   const fakeWindow = new FakePwaWindow();
   const serviceWorkerContainer = new EventTarget();
   const messages = [];
+  let checks = 0;
   const waitingWorker = {
     postMessage(message) {
       messages.push(message);
@@ -78,13 +101,44 @@ test("updates and explicitly activates a waiting worker before refresh", async (
   };
   fakeWindow.__CF_SW_CONTAINER__ = serviceWorkerContainer;
   fakeWindow.__CF_SW_REGISTRATION__ = {
-    update: async () => fakeWindow.__CF_SW_REGISTRATION__,
+    update: async () => { checks++; },
     installing: null,
     waiting: waitingWorker,
   };
 
   assert.equal(await preparePwaUpdateForRefresh(fakeWindow), "ready");
   assert.deepEqual(messages, [{ type: "SKIP_WAITING" }]);
+  assert.equal(checks, 0);
+});
+
+test("early mobile recovery finds the controlling registration before idle PWA setup", async () => {
+  const target = new FakePwaWindow();
+  const container = new EventTarget();
+  target.__CF_SW_CONTAINER__ = container;
+  container.controller = {};
+  let checks = 0;
+  container.getRegistration = async () => ({
+    update: async () => { checks++; }, installing: null, waiting: null,
+  });
+  assert.equal(await preparePwaUpdateForRefresh(target), "ready");
+  assert.equal(checks, 1);
+});
+
+test("an uncontrolled tab can finish a waiting update without clientsClaim", async () => {
+  const target = new FakePwaWindow();
+  const container = new EventTarget();
+  container.controller = null;
+  target.__CF_SW_CONTAINER__ = container;
+  const waiting = new EventTarget();
+  waiting.state = "installed";
+  waiting.postMessage = () => {
+    waiting.state = "activated";
+    waiting.dispatchEvent(new Event("statechange"));
+  };
+  target.__CF_SW_REGISTRATION__ = {
+    update: async () => {}, installing: null, waiting,
+  };
+  assert.equal(await preparePwaUpdateForRefresh(target), "ready");
 });
 
 test("broadcasts update-ready event", () => {

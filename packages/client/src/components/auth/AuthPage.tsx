@@ -12,15 +12,13 @@ import {
   reportLazyBoundaryFailure,
   requestDeploymentRefresh,
 } from "../../pwa/deploymentRecovery";
-import { renderErrorFallback } from "../shared/ErrorBoundary";
+import ErrorBoundary, { renderErrorFallback } from "../shared/ErrorBoundary";
 import PasswordField from "./PasswordField";
 import type { RegisterFormProps } from "./RegisterForm";
 
 type AuthTab = "login" | "register";
 
-interface AuthPageProps {
-  onAuthIntent?: () => void;
-}
+type AuthPageProps = Pick<RegisterFormProps, "onAuthIntent">;
 
 let registerFormPromise: Promise<typeof import("./RegisterForm")> | null = null;
 
@@ -57,10 +55,15 @@ const loadRegisterForm = () => {
   return registerFormPromise;
 };
 const RegisterForm = lazy(loadRegisterForm);
+function InstallGuidance() {
+  return <p>浏览器菜单安装；iOS：分享 → 添加到主屏幕。</p>;
+}
+const installGuidance = { default: InstallGuidance };
 const PwaInstallEntry = lazy(() =>
-  import("../../pwa/PwaInstallEntry").catch(() => ({
-    default: () => <p>浏览器菜单安装；iOS：分享 → 添加到主屏幕。</p>,
-  }))
+  import("../../pwa/PwaInstallEntry").then(
+    (module) => module ?? installGuidance,
+    () => installGuidance,
+  )
 );
 
 export default function AuthPage({ onAuthIntent }: AuthPageProps) {
@@ -84,13 +87,14 @@ export default function AuthPage({ onAuthIntent }: AuthPageProps) {
   const handleLogin = async (event: FormEvent) => {
     event.preventDefault();
     setError("");
-    onAuthIntent?.();
+    const finishAuth = onAuthIntent?.();
     setLoading(true);
     try {
       await login(loginUsername.trim(), loginPassword);
     } catch (err) {
       setError(err instanceof Error ? err.message : "登录失败，请稍后重试");
     } finally {
+      finishAuth?.();
       setLoading(false);
     }
   };
@@ -269,9 +273,11 @@ export default function AuthPage({ onAuthIntent }: AuthPageProps) {
               <RegisterForm active={tab === "register"} onAuthIntent={onAuthIntent} />
             </Suspense>
           )}
-          <Suspense fallback={null}>
-            <PwaInstallEntry />
-          </Suspense>
+          <ErrorBoundary fallback={<InstallGuidance />}>
+            <Suspense fallback={null}>
+              <PwaInstallEntry />
+            </Suspense>
+          </ErrorBoundary>
         </section>
       </div>
     </main>

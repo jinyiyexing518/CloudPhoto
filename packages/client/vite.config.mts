@@ -10,6 +10,27 @@ import { readFile } from "node:fs/promises";
 const appVersion = process.env.npm_package_version ?? "0.0.0";
 const buildTime = new Date().toISOString();
 const clientDir = path.dirname(fileURLToPath(import.meta.url));
+
+// Workbox serializes both hooks into sw.js. Reject old SPA fallbacks on read
+// as well as on write, and bypass the HTTP cache only to repair a bad hit.
+const usableAppCode = async ({ request, response, cachedResponse, state }: {
+  request: Request;
+  response?: Response;
+  cachedResponse?: Response;
+  state?: Record<string, unknown>;
+}) => {
+  const asset = response ?? cachedResponse;
+  if (!asset) return null;
+  const path = new URL(request.url).pathname;
+  const type = asset.headers.get("content-type")?.split(";")[0].trim().toLowerCase() ?? "";
+  const validType = path.endsWith(".js")
+    ? /^(application|text)\/(javascript|ecmascript|x-javascript)$/.test(type)
+    : !path.endsWith(".css") || type === "text/css";
+  if (asset.status === 200 && validType) return asset;
+  if (cachedResponse && state) state.retryAppCode = true;
+  return null;
+};
+
 type PrivateMediaCacheSnapshot = {
   generation: number;
   enabled: boolean;
@@ -32,7 +53,7 @@ type PrivateMediaCachePolicy = {
 };
 
 export const privateMediaCache = {
-  handlerWillStart: ({ state }) => {
+  handlerWillStart: async ({ state }) => {
     if (state) {
       const policyKey = ["__cloudPhotoPrivate", "MediaCachePolicy"].join("");
       const policy = (
@@ -243,6 +264,7 @@ export default defineConfig({
           "assets/workbox-window*.js",
         ],
         navigateFallback: "/index.html",
+        navigateFallbackDenylist: [/[?&]__cf_reload=\d+(?:&|$)/],
         skipWaiting: false,
         runtimeCaching: [
           {
@@ -253,12 +275,17 @@ export default defineConfig({
             handler: "CacheFirst" as const,
             options: {
               cacheName: "app-code-v1",
+              plugins: [{
+                cachedResponseWillBeUsed: usableAppCode,
+                cacheWillUpdate: usableAppCode,
+                requestWillFetch: async ({ request, state }) =>
+                  state?.retryAppCode ? new Request(request, { cache: "reload" }) : request,
+              }],
               expiration: {
                 maxEntries: 80,
                 maxAgeSeconds: 30 * 24 * 60 * 60,
                 purgeOnQuotaError: true,
               },
-              cacheableResponse: { statuses: [200] },
             },
           },
           {
