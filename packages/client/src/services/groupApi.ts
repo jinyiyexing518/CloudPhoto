@@ -1,14 +1,5 @@
 import { API_BASE } from "../utils/apiBase";
-import { fetchWithTimeout } from "./http";
-
-function getToken(): string | null {
-  return localStorage.getItem("cloudphoto_token");
-}
-
-function authHeaders(extra?: Record<string, string>): Record<string, string> {
-  const token = getToken();
-  return token ? { Authorization: `Bearer ${token}`, ...extra } : { ...extra };
-}
+import { authHeaders, fetchWithTimeout } from "./http";
 
 async function handleResponse<T>(res: Response): Promise<T> {
   if (!res.ok) {

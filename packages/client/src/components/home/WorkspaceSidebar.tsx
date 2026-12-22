@@ -1,7 +1,6 @@
 import { lazy, ReactNode, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { FilterState, GridSize } from "../gallery/filterState";
-import { reportLazyBoundaryFailure } from "../../pwa/deploymentRecovery";
 import ErrorBoundary from "../shared/ErrorBoundary";
 import { isModalShortcutTarget } from "../shared/modalFocus";
 import { useModalFocusBoundary } from "../shared/useModalFocusBoundary";
@@ -182,7 +181,7 @@ export default function WorkspaceSidebar({
               <>
                 <SidebarSection title="时间线筛选" subtitle="筛选、统计和整理动作都收进这里，主区专注看照片。">
                   {(isOpen || filtersMounted) && (
-                    <ErrorBoundary label="时间线筛选" recovery onError={reportLazyBoundaryFailure}>
+                    <ErrorBoundary label="时间线筛选" recovery>
                       <Suspense fallback={<span role="status">正在加载筛选工具…</span>}>
                         <FilterBar
                           filters={filters}

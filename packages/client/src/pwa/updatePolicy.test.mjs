@@ -168,6 +168,9 @@ test("a waiting worker only announces an update if the page is not already curre
   const current = shellWindow("/assets/index-oldbuild.js");
   await announcePwaUpdate(current);
   assert.equal(isPwaUpdateReady(current), false);
+  const unverified = shellWindow("/index.html");
+  await announcePwaUpdate(unverified);
+  assert.equal(isPwaUpdateReady(unverified), false, "a failed version check is not an update");
   const changed = shellWindow("/assets/index-newbuild.js");
   let events = 0;
   changed.addEventListener(PWA_UPDATE_READY_EVENT, () => { events++; });

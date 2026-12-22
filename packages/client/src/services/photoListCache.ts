@@ -1,5 +1,6 @@
 import {
   getPrivatePhotoCacheGeneration,
+  getPrivatePhotoCacheOwner,
   registerPrivatePhotoCacheReset,
   registerPrivatePhotoCacheWrite,
   waitForPrivatePhotoCacheCleanup,
@@ -42,7 +43,7 @@ const persistentWriteChains = new Map<string, Promise<void>>();
 registerPrivatePhotoCacheReset(() => memoryPhotoLists.clear());
 
 function cacheUrl(key: string): string | null {
-  if (typeof window === "undefined" || !("caches" in window)) return null;
+  if (!getPrivatePhotoCacheOwner() || typeof window === "undefined" || !("caches" in window)) return null;
   return new URL(`${CACHE_PATH}${encodeURIComponent(key)}`, window.location.origin).toString();
 }
 

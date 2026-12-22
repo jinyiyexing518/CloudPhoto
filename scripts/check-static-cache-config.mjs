@@ -28,7 +28,7 @@ const frontendSecurityHeaders = {
   "X-Content-Type-Options": "nosniff",
   "X-Frame-Options": "SAMEORIGIN",
 };
-const shellRoutes = ["/", "/index.html", "/sw.js", "/registerSW.js"];
+const shellRoutes = ["/", "/index.html", "/online.html", "/sw.js", "/registerSW.js"];
 const mutableRoutes = [
   "/healthz",
   "/manifest.webmanifest",
@@ -492,12 +492,13 @@ function checkHashedAssets(configPath) {
     if (!builtJavaScript.includes(marker)) {
       fail(configPath, `built workspace assets are missing media policy marker: ${marker}`);
     }
-    if (
-      !entryScript.includes("vite:preloadError")
-      || !entryScript.includes("cf_deployment_recovery_v1")
-    ) {
-      fail(configPath, "login entry must carry pre-React stale chunk recovery");
-    }
+  }
+  if (
+    !entryScript.includes("vite:preloadError")
+    || !entryScript.includes("/online.html?__cf_reload=1")
+    || entryScript.includes("cf_deployment_recovery_v1")
+  ) {
+    fail(configPath, "login entry must offer manual recovery without the old automatic reload loop");
   }
   for (const workspaceMarker of [
     "Media route timed out",
@@ -535,6 +536,17 @@ function checkHashedAssets(configPath) {
     serviceWorker = readFileSync(serviceWorkerPath, "utf8");
   } catch (error) {
     fail(configPath, `cannot inspect built service worker: ${error.message}`);
+  }
+  const online = readFileSync(join(dirname(configPath), "online.html"), "utf8");
+  if (
+    !online.includes('<meta name="cloudphoto-entry" content="online">')
+    || !online.includes("login-username")
+    || !online.includes(".photo-grid")
+    || /<script\b[^>]*\bsrc=|<link\b[^>]*rel="(?:stylesheet|modulepreload)"|url\(["']?\/assets\//i.test(online)
+    || !indexHtml.includes('href="/online.html?__cf_reload=1"')
+    || serviceWorker.includes('url:"online.html"')
+  ) {
+    fail(configPath, "manual recovery must include the login and gallery without external app assets or precaching");
   }
   const privateCacheFencePath = join(dirname(configPath), "private-cache-fence.js");
   if (!existsSync(privateCacheFencePath)) {
@@ -713,6 +725,12 @@ for (const configPath of configPaths) {
   }
 
   const fallback = config.navigationFallback;
+  if (
+    !fallback?.exclude?.includes("/online.html")
+    || cacheControl(requireRoute(configPath, config.routes, "/online.html")) !== "no-store"
+  ) {
+    fail(configPath, "the compatibility page must not be cached or rewritten to the ordinary shell");
+  }
   if (fallback?.rewrite !== "/index.html" || !fallback.exclude?.includes("/assets/*")) {
     fail(configPath, "navigationFallback must rewrite to /index.html and exclude /assets/*");
   }

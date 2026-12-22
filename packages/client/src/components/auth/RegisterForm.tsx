@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { useAuth } from "../../contexts/AuthContext";
 import {
   clearNativeValidation,
@@ -21,7 +21,6 @@ export default function RegisterForm({ active, onAuthIntent }: RegisterFormProps
   const [displayName, setDisplayName] = useState("");
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
-  const usernameRef = useRef<HTMLInputElement>(null);
 
   const passwordIsLongEnough = password.length >= 6;
   const confirmHasValue = confirm.length > 0;
@@ -30,7 +29,6 @@ export default function RegisterForm({ active, onAuthIntent }: RegisterFormProps
   useEffect(() => {
     if (!active) return;
     setError("");
-    usernameRef.current?.focus();
   }, [active]);
 
   const handleRegister = async (event: FormEvent) => {
@@ -89,7 +87,6 @@ export default function RegisterForm({ active, onAuthIntent }: RegisterFormProps
           <div className="auth-field">
             <label htmlFor="register-username">用户名</label>
             <input
-              ref={usernameRef}
               id="register-username"
               type="text"
               value={username}

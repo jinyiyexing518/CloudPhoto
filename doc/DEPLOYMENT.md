@@ -28,7 +28,7 @@
 
 首轮发布还必须保护发布瞬间的当前生产代：通过上述已 pin HTML 提取入口 JS/CSS 和 modulepreload，再递归扫描其同源 hashed `.js`/`.css` 引用并下载原始字节。每个响应必须为 200 且保持 `text/javascript`/`application/javascript` 或 `text/css`，跨域、非 hash、source map、HTML fallback、空响应、非法 UTF-8、超过 512 个资源或超过 64 MiB 均拒绝发布。抓取代次与固定历史 CSS 都是首轮必需代次；若当前构建加两类 bootstrap 无法完整装入代数/字节预算，部署失败而不是淘汰其中一代。这样不只修复 2026-08-11 已受困 CSS，也不会在第一次启用 manifest 时删除当时生产 app shell 正在使用的 lazy JS/CSS。
 
-该保留层是旧客户端的必要恢复面：旧 active Service Worker 可能继续返回缓存的 `index.html`/入口 JS，根本不会执行当前 `deploymentRecovery.ts`。只要其代次仍在窗口内，新标签即可加载旧 app shell 的精确 lazy JS/CSS，waiting worker 保持 waiting，不强制接管其他标签或 PWA。超过窗口后的可信同源 chunk 失败才进入客户端一次性恢复；离线、`sessionStorage` 不可用或上传/下载/删除/语音/批量/回收站/维护/文件夹重命名进行中时自动刷新保持关闭。
+该保留层是旧客户端的必要恢复面：旧 active Service Worker 可能继续返回缓存的 `index.html`/入口 JS，根本不会执行当前 `deploymentRecovery.ts`。只要其代次仍在窗口内，新标签即可加载旧 app shell 的精确 lazy JS/CSS，waiting worker 保持 waiting，不强制接管其他标签或 PWA。新版客户端遇到资源缺失只提供手动兼容入口，不再尝试刷新整个页面。
 
 ### 上传内存与并发边界
 
@@ -171,9 +171,9 @@ https://cloudphoto-api.azurewebsites.net/api
 - 在 `cloudphotos.top` 下，前端优先走同源 `/api`（VM Nginx 反代）
 - 在 `cn.cloudphotos.top` 下同样优先走同源 `/api` 和 `/media`
 - 在 `www.cloudphotos.top` 下先探测智能 DNS 落点：Nginx 响应的登录和单次注册都使用同源 `/api`，直达 SWA 时两者使用已显式允许 `www` origin 的 Azure Functions
-- 注册表单仍作为独立 lazy chunk 按意图加载；chunk 被瞬时拦截时，无论 import reject，还是 Vite 的 preload error 被全局恢复层接管后解析为空模块，都只降级注册面板并提供“刷新新版”，登录表单继续可用
+- 注册表单仍作为独立 lazy chunk 按意图加载；import reject 或解析为空模块时只降级注册面板并提供“打开兼容版”，登录表单继续可用
 - 无 token 冷启动先调用私有缓存生命周期的同步失效段，再结束认证 splash；完整 Workbox/Cache Storage/IndexedDB 清理 Promise 不得丢弃，失败需显式记录，后续登录/恢复的 scoped preparation 仍须等待同一清理链
-- 新建群组与群组设置仅在菜单 hover/focus/click 后加载；loading 与跨部署 fallback 使用真实 modal focus boundary，并可通过关闭按钮、Esc 或遮罩退出，失败时仍提供“刷新新版”
+- 新建群组与群组设置仅在菜单 hover/focus/click 后加载；loading 与跨部署 fallback 使用真实 modal focus boundary，并可通过关闭按钮、Esc 或遮罩退出，失败时提供“打开兼容版”
 - 若首选线路发生网络/网关失败，可安全重试的读取及认证请求自动回退；照片列表、动态视频、回收站和地理搜索等高成本读取不因短时慢响应自动重放，非幂等写请求也不重复发送
 - 直接访问 Azure Static Web Apps 域名时，也使用该直连地址
 - 媒体使用 Blob 与 `/media` 的无响应体 HEAD 竞速；Range 请求和 HEAD 探测不进入 PWA 媒体缓存
@@ -211,7 +211,9 @@ Service Worker 的 `index.html` 预缓存必须使用构建产物字节计算的
 
 恢复专用的 `__cf_reload` 导航绕过 Workbox 的应用壳回退，普通导航仍支持离线应用壳。`app-code-v1` 读写同时核对 HTTP 200 与 JS/CSS 类型，旧错误命中只对该资源跳过 HTTP 缓存。登录或注册提交以及传输期间禁止激活或刷新；已有 waiting worker 不重复检查更新。无控制器的标签等待 worker 激活，已有控制器的标签等待 `controllerchange`。用 `yarn test:photo-cover-browser` 验证手机登录和错误缓存修复；该命令会重建本地 fixture，发布构建必须在其后单独生成。
 
-若线上版本正确但旧页面仍停在 `waiting`，先区分部署版本、当前页面脚本与等待中的 worker。仅更新事件及切换超时会发起限时 3 秒的同源 `no-store` 入口比对，不给正常登录增加探测。响应必须是 200 HTML 且包含合法的同源哈希入口；入口相同不再提示，超时且无法确认不同入口时不强制刷新。页面在认证工作区挂载前不做自动跳转；进入恢复文档后，清理地址栏参数但保留本次文档的禁止二次自动跳转状态。
+若线上版本正确但旧页面仍停在 `waiting`，先区分部署版本、当前页面脚本与等待中的 worker。仅更新事件及切换超时会发起限时 3 秒的同源 `no-store` 入口比对，不给正常登录增加探测。只有确认响应是 200 HTML 且含不同的合法同源哈希入口才提示更新。代码加载失败与更新激活分开；工作区已经挂载、断网重连或任务结束均不触发自动导航。
+
+生产构建同时生成 `online.html`，使用相同 React 入口、构建时间与 API 配置，内联 ES2019 脚本和样式，普通分包入口以 ES2020 为目标。兼容版不注册 worker，也不进入预缓存或历史 JS/CSS 清单。SWA 必须返回 `no-store`，SWA 与 Workbox 均排除对 `/online.html` 的 SPA 回退；链接附带 `?__cf_reload=1` 以兼容仅识别该参数的旧 worker。发布后分别检查主域、`www` 与 SWA 直连响应含 `<meta name="cloudphoto-entry" content="online">`，而非仅看 HTTP 200。最旧的 worker 若拦截了所有导航，可从未使用过的直连域打开。
 
 `.github/workflows/deploy-frontend.yml` 只有 `main` push，或在 `main` 上显式选择 `mode=production` 的 `workflow_dispatch`，才能暂存生产 artifact 并进入唯一的 `Deploy production` job。PR、`mode=validate` 和任何非 `main` 手动运行都只执行 build/contracts，既不暂存生产 artifact，也不会调用 `Azure/static-web-apps-deploy`。生产 job 通过 OIDC 登录 Azure 后即时解析 SWA deployment token，当前 workflow 不读取 repository 级生产 token。要同时阻断仍引用旧 token 的历史分支 workflow，必须删除并确认仓库不再配置旧 `AZURE_STATIC_WEB_APPS_API_TOKEN` secret。
 

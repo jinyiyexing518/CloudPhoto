@@ -2,6 +2,7 @@ import { createContext, useContext, useState, useEffect, useCallback, useRef, Re
 import { Group, listGroupsApi } from "../services/groupApi";
 import { useAuth } from "./AuthContext";
 import { canExposeWorkspaceSelection } from "../services/photoLoadingPolicy";
+import { readPreference, writePreference } from "../services/workspacePreferences";
 
 interface GroupContextValue {
   groups: Group[];
@@ -47,7 +48,7 @@ export function GroupProvider({ children }: { children: ReactNode }) {
     selectionOwnerIdRef.current = user?.id ?? null;
     setSelectionRestored(Boolean(user));
     _setCurrentGroupId(id);
-    if (user) localStorage.setItem(`cf_group_${user.username}`, id);
+    if (user) writePreference(`cf_group_${user.username}`, id);
   }, [user?.id, user?.username]);
 
   const refreshGroups = useCallback(async () => {
@@ -108,7 +109,7 @@ export function GroupProvider({ children }: { children: ReactNode }) {
     setGroups([]);
     setGroupsLoaded(false);
     const storedGroupId = user
-      ? localStorage.getItem(`cf_group_${user.username}`)
+      ? readPreference(`cf_group_${user.username}`)
       : null;
     setSelectionRestored(Boolean(user && !storedGroupId));
     setGroupsError(null);
@@ -137,7 +138,7 @@ export function GroupProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!user || !visibleGroupsLoaded || restoredRef.current) return;
     restoredRef.current = true;
-    const stored = localStorage.getItem(`cf_group_${user.username}`);
+    const stored = readPreference(`cf_group_${user.username}`);
     // Only restore if the group still exists (handles deleted groups gracefully)
     if (stored && stored !== "" && visibleGroups.find((g) => g.id === stored)) {
       _setCurrentGroupId(stored); // Bypass persisting setter to avoid a redundant write

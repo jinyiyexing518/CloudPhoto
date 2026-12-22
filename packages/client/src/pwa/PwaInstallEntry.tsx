@@ -33,7 +33,7 @@ export default function PwaInstallEntry() {
     try {
       const result = await activatePwaUpdate(window as PwaUpdateBrowserWindow);
       if (result === "missing-updater") {
-        const message = "更新服务暂不可用，请刷新页面后重试";
+        const message = "更新服务暂不可用，可继续登录";
         setUpdateError(message);
         showToast(message, "error");
       } else if (result === "blocked-transferring") {

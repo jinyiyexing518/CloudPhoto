@@ -2,7 +2,7 @@
  * Core HTTP utilities shared across all API service modules.
  *
  * Responsibilities:
- *  - JWT token storage (localStorage)
+ *  - JWT token storage (this document only when browser storage is unavailable)
  *  - Automatic token refresh on 401 with request retry
  *  - fetchWithTimeout wrapper
  *  - Typed auth headers builder
@@ -478,10 +478,52 @@ async function fetchWithProxyFallback(
 // ── Token storage keys ────────────────────────────────────────────────────
 const TOKEN_KEY = "cloudphoto_token";
 const REFRESH_TOKEN_KEY = "cloudphoto_refresh_token";
+type AuthKey = typeof TOKEN_KEY | typeof REFRESH_TOKEN_KEY;
+let pageAuth: Partial<Record<AuthKey, string>> | null = null;
+
+export function isTemporarySession(): boolean {
+  return pageAuth !== null;
+}
+
+function readAuth(key: AuthKey): string | null {
+  if (pageAuth) return pageAuth[key] ?? null;
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    console.warn("[Auth] Browser storage unavailable; using a temporary session");
+    pageAuth = {};
+    return null;
+  }
+}
+
+function removeAuthPair(): void {
+  for (const key of [TOKEN_KEY, REFRESH_TOKEN_KEY]) {
+    try {
+      localStorage.removeItem(key);
+    } catch {
+      console.warn("[Auth] Cannot remove saved login from browser storage");
+      pageAuth = {};
+    }
+  }
+}
 
 function storeAuth(token: string, refreshToken?: string): void {
-  localStorage.setItem(TOKEN_KEY, token);
-  if (refreshToken) localStorage.setItem(REFRESH_TOKEN_KEY, refreshToken);
+  const scope = getTokenAuthScope(token);
+  const refresh = refreshToken || (scope && scope === getTokenAuthScope() ? readAuth(REFRESH_TOKEN_KEY) : null);
+  if (!pageAuth) {
+    try {
+      // Publish the access token last: other tabs observe this key as a login.
+      if (refresh) localStorage.setItem(REFRESH_TOKEN_KEY, refresh);
+      else localStorage.removeItem(REFRESH_TOKEN_KEY);
+      localStorage.setItem(TOKEN_KEY, token);
+      if (localStorage.getItem(TOKEN_KEY) === token && localStorage.getItem(REFRESH_TOKEN_KEY) === refresh) return;
+    } catch {
+      // Some WebViews allow reads but reject writes or silently drop a key.
+    }
+    console.warn("[Auth] Cannot persist login; using a temporary session");
+    removeAuthPair();
+  }
+  pageAuth = { [TOKEN_KEY]: token, [REFRESH_TOKEN_KEY]: refresh ?? undefined };
 }
 
 export function saveStoredAuth(token: string, refreshToken?: string): void {
@@ -497,12 +539,12 @@ export function saveStoredAuth(token: string, refreshToken?: string): void {
 
 export function clearStoredAuth(): void {
   invalidateAuthRefresh();
-  localStorage.removeItem(TOKEN_KEY);
-  localStorage.removeItem(REFRESH_TOKEN_KEY);
+  if (pageAuth) pageAuth = {};
+  else removeAuthPair();
 }
 
 export function getToken(): string | null {
-  return localStorage.getItem(TOKEN_KEY);
+  return readAuth(TOKEN_KEY);
 }
 
 export function getAuthorizationSnapshot(): AuthorizationSnapshot | null {
@@ -587,16 +629,14 @@ async function _doRefresh(
   if (
     controller.signal.aborted
     || generation !== _authGeneration
-    || localStorage.getItem(REFRESH_TOKEN_KEY) !== refreshToken
+    || readAuth(REFRESH_TOKEN_KEY) !== refreshToken
   ) {
     return null;
   }
   const previousScope = getTokenAuthScope();
   const nextScope = getTokenAuthScope(data.token);
   if (previousScope && nextScope && previousScope !== nextScope) {
-    localStorage.removeItem(TOKEN_KEY);
-    localStorage.removeItem(REFRESH_TOKEN_KEY);
-    invalidateAuthRefresh();
+    clearStoredAuth();
     await _onUnauthorized?.(null);
     return null;
   }
@@ -610,7 +650,7 @@ async function _doRefresh(
 export function getRefreshedToken(expectedToken = getToken()): Promise<string | null> {
   if (!expectedToken || getToken() !== expectedToken) return Promise.resolve(null);
   if (_refreshState) return _refreshState.promise;
-  const refreshToken = localStorage.getItem(REFRESH_TOKEN_KEY);
+  const refreshToken = readAuth(REFRESH_TOKEN_KEY);
   if (!refreshToken) return Promise.resolve(null);
 
   const state: RefreshState = {
@@ -665,7 +705,7 @@ export function fetchWithTimeout(
   const requestAuthGeneration = _authGeneration;
   const requestToken = new Headers(init?.headers).get("Authorization")?.replace(/^Bearer\s+/i, "")
     ?? getToken();
-  const requestRefreshToken = localStorage.getItem(REFRESH_TOKEN_KEY);
+  const requestRefreshToken = readAuth(REFRESH_TOKEN_KEY);
   const controller = new AbortController();
   const callerSignal = init?.signal;
   const abortFromCaller = () => controller.abort(callerSignal?.reason);
@@ -704,7 +744,7 @@ export function fetchWithTimeout(
         const replacementToken = getToken();
         const credentialsChanged = (
           replacementToken !== requestToken
-          || localStorage.getItem(REFRESH_TOKEN_KEY) !== requestRefreshToken
+          || readAuth(REFRESH_TOKEN_KEY) !== requestRefreshToken
         );
         const sameScopeReplacement = (
           credentialsChanged

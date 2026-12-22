@@ -3,13 +3,7 @@ import {
   subscribeDangerousOperation,
   type DangerousOperationSnapshot,
 } from "./dangerousOperationGate.ts";
-import {
-  preparePwaUpdateForRefresh,
-  type PwaUpdateBrowserWindow,
-  type PwaUpdatePreparationResult,
-} from "./updatePolicy.ts";
 
-const RECOVERY_STORAGE_KEY = "cf_deployment_recovery_v1";
 const RECOVERY_INTENT_KEY = "cf_deployment_recovery_intent_v1";
 const RECOVERY_QUERY_KEY = "__cf_reload";
 const ALLOWED_TABS = new Set(["timeline", "folder", "moments", "map", "capsule", "story"]);
@@ -17,25 +11,17 @@ const viteErrors = new WeakSet<Error>();
 
 export type DeploymentRecoveryStatus =
   | "idle"
-  | "recovering"
   | "blocked-operation"
   | "blocked-offline"
-  | "exhausted";
+  | "unavailable";
 
 export interface DeploymentRecoveryState {
   status: DeploymentRecoveryStatus;
   message: string;
-  primaryActionLabel?: "刷新新版";
-  secondaryActionLabel?: "稍后重试";
 }
 
 export interface DeploymentChunkFailure {
   kind: "js" | "css";
-  fingerprint: string;
-}
-
-interface RecoveryRecord {
-  attempts: string[];
 }
 
 interface RecoveryNavigationIntent {
@@ -55,18 +41,14 @@ type RecoveryStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 interface CoordinatorOptions {
   target: EventTarget;
   storage: RecoveryStorage | null;
-  buildId: string;
-  recoveryNavigation?: boolean;
   origin: string;
   isOnline: () => boolean;
   getDangerousOperationSnapshot: () => DangerousOperationSnapshot;
   subscribeDangerousOperation: (
     listener: (snapshot: DangerousOperationSnapshot) => void,
   ) => () => void;
-  prepareUpdate?: () => Promise<PwaUpdatePreparationResult>;
-  hardRefresh: () => void;
+  openCompatibility: () => void;
   getNavigationIntent?: () => RecoveryNavigationIntent | null;
-  saveNavigationIntent?: (intent: RecoveryNavigationIntent) => void;
 }
 
 interface PreloadErrorEvent extends Event {
@@ -77,18 +59,6 @@ const IDLE_STATE: DeploymentRecoveryState = {
   status: "idle",
   message: "",
 };
-
-function manualRecoveryState(
-  status: Exclude<DeploymentRecoveryStatus, "idle" | "recovering">,
-  message: string,
-): DeploymentRecoveryState {
-  return {
-    status,
-    message,
-    primaryActionLabel: "刷新新版",
-    secondaryActionLabel: "稍后重试",
-  };
-}
 
 function errorText(value: unknown): string {
   if (value instanceof Error) return value.message;
@@ -112,19 +82,9 @@ function candidateUrls(value: unknown, message: string): string[] {
   return candidates.map((candidate) => candidate.replace(/[),.;:]+$/, ""));
 }
 
-function opaqueHash(value: string): string {
-  let hash = 0x811c9dc5;
-  for (let index = 0; index < value.length; index += 1) {
-    hash ^= value.charCodeAt(index);
-    hash = Math.imul(hash, 0x01000193);
-  }
-  return (hash >>> 0).toString(36);
-}
-
 export function classifyDeploymentChunkFailure(
   value: unknown,
   origin: string,
-  options: { trustedVitePreloadEvent?: boolean } = {},
 ): DeploymentChunkFailure | null {
   const message = errorText(value);
   const dynamicImportFailure = /failed to fetch dynamically imported module|error loading dynamically imported module|importing a module script failed/i.test(message);
@@ -149,49 +109,15 @@ export function classifyDeploymentChunkFailure(
     if ((dynamicImportFailure && kind !== "js") || (cssPreloadFailure && kind !== "css")) {
       continue;
     }
-    return {
-      kind,
-      fingerprint: opaqueHash(`${url.pathname}|${kind}`),
-    };
+    return { kind };
   }
   if (
-    (options.trustedVitePreloadEvent || (value instanceof Error && viteErrors.has(value)))
+    value instanceof Error && viteErrors.has(value)
     && /^importing a module script failed\.?$/i.test(message.trim())
   ) {
-    return {
-      kind: "js",
-      fingerprint: opaqueHash(`vite-preload:${message.toLowerCase()}`),
-    };
+    return { kind: "js" };
   }
   return null;
-}
-
-function readRecord(storage: RecoveryStorage | null): RecoveryRecord {
-  if (!storage) return { attempts: [] };
-  try {
-    const parsed = JSON.parse(storage.getItem(RECOVERY_STORAGE_KEY) ?? "{}") as Partial<RecoveryRecord>;
-    return {
-      attempts: Array.isArray(parsed.attempts)
-        ? parsed.attempts.filter((value): value is string => typeof value === "string").slice(-8)
-        : [],
-    };
-  } catch (error) {
-    console.error("[DeploymentRecovery] Cannot read recovery record:", error);
-    return { attempts: [] };
-  }
-}
-
-function writeRecord(storage: RecoveryStorage | null, record: RecoveryRecord): boolean {
-  if (!storage) return false;
-  try {
-    storage.setItem(RECOVERY_STORAGE_KEY, JSON.stringify({
-      attempts: record.attempts.slice(-8),
-    }));
-    return true;
-  } catch (error) {
-    console.error("[DeploymentRecovery] Cannot persist recovery record:", error);
-    return false;
-  }
 }
 
 function safeIntent(intent: RecoveryNavigationIntent | null | undefined): RecoveryNavigationIntent | null {
@@ -231,8 +157,6 @@ export function consumeDeploymentRecoveryIntent(
 
 export function createDeploymentRecoveryCoordinator(options: CoordinatorOptions) {
   let state = IDLE_STATE;
-  let pendingFailure: DeploymentChunkFailure | null = null;
-  let recoveryInFlight = false;
   let disposed = false;
   const stateListeners = new Set<(next: DeploymentRecoveryState) => void>();
 
@@ -241,104 +165,48 @@ export function createDeploymentRecoveryCoordinator(options: CoordinatorOptions)
     for (const listener of stateListeners) listener(next);
   };
 
-  const canAutoRefresh = () => !options.recoveryNavigation && !!options.getNavigationIntent?.();
-  const canRefresh = (manual: boolean) => {
-    if (!manual && !canAutoRefresh()) return false;
+  const updateNotice = () => {
     if (options.getDangerousOperationSnapshot().active) {
-      setState(manualRecoveryState("blocked-operation", "新版资源已发布，当前操作完成后刷新"));
-      return false;
+      setState({ status: "blocked-operation", message: "请等当前操作完成后再打开兼容版。" });
+    } else if (!options.isOnline()) {
+      setState({ status: "blocked-offline", message: "联网后可打开兼容版。" });
+    } else {
+      setState({ status: "unavailable", message: "部分资源未能加载，其他页面仍可使用。" });
     }
-    if (!options.isOnline()) {
-      setState(manualRecoveryState("blocked-offline", "新版资源已发布，联网后将刷新"));
-      return false;
-    }
-    return true;
   };
 
-  const attemptRecovery = async (manual: boolean) => {
-    if (disposed || recoveryInFlight || !canRefresh(manual)) return;
-    const failure = pendingFailure;
-    const record = readRecord(options.storage);
-    const attemptId = failure
-      ? opaqueHash(`${options.buildId}|${failure.fingerprint}`)
-      : null;
-    if (
-      !manual
-      && failure
-      && attemptId !== null
-      && record.attempts.includes(attemptId)
-    ) {
-      setState(manualRecoveryState("exhausted", "新版资源仍未加载，请刷新新版或稍后重试。"));
+  const requestManualRefresh = () => {
+    if (disposed) return;
+    if (options.getDangerousOperationSnapshot().active || !options.isOnline()) {
+      updateNotice();
       return;
-    }
-
-    recoveryInFlight = true;
-    setState({ status: "recovering", message: "正在切换到新版资源…" });
-    if (options.prepareUpdate) {
-      try {
-        const preparation = await options.prepareUpdate();
-        if (preparation === "timed-out") {
-          recoveryInFlight = false;
-          setState(manualRecoveryState("exhausted", "更新服务响应超时，请稍后重试。"));
-          return;
-        }
-      } catch (error) {
-        console.error("[DeploymentRecovery] Service worker activation failed:", error);
-      }
-    }
-    if (disposed || !canRefresh(manual)) {
-      recoveryInFlight = false;
-      return;
-    }
-    if (!manual && failure && attemptId) {
-      const persisted = writeRecord(options.storage, {
-        attempts: [...record.attempts, attemptId],
-      });
-      if (!persisted) {
-        recoveryInFlight = false;
-        setState(manualRecoveryState("exhausted", "无法安全自动刷新，请选择刷新新版或稍后重试。"));
-        return;
-      }
     }
     const intent = safeIntent(options.getNavigationIntent?.());
-    if (intent) {
-      if (options.saveNavigationIntent) options.saveNavigationIntent(intent);
-      else saveIntent(options.storage, intent);
-    }
-    options.hardRefresh();
+    if (intent) saveIntent(options.storage, intent);
+    options.openCompatibility();
   };
 
-  const handleFailure = (value: unknown, event?: Event) => {
-    const failure = classifyDeploymentChunkFailure(value, options.origin, {
-      trustedVitePreloadEvent: event?.type === "vite:preloadError",
-    });
+  const handleFailure = (value: unknown) => {
+    const failure = classifyDeploymentChunkFailure(value, options.origin);
     if (!failure) return false;
-    // Before workspace mount (including session restore), let the import reject
-    // locally. Never queue a reload to fire as soon as authentication finishes.
-    if (!canAutoRefresh()) {
-      if (event?.type === "vite:preloadError" && value instanceof Error) viteErrors.add(value);
-      return false;
-    }
-    event?.preventDefault();
-    console.error("[DeploymentRecovery] Deployment chunk failed:", value);
-    if (!pendingFailure) pendingFailure = failure;
-    void attemptRecovery(false);
+    console.error("[DeploymentRecovery] Resource unavailable:", failure.kind);
+    if (options.getNavigationIntent?.()) updateNotice();
     return true;
   };
 
+  // Preserve Safari's URL-less import provenance, but let the loader reject.
+  // Neither a failed import nor a later online/idle event may navigate.
   const onPreloadError = (event: Event) => {
-    handleFailure((event as PreloadErrorEvent).payload, event);
+    const error = (event as PreloadErrorEvent).payload;
+    if (error instanceof Error) viteErrors.add(error);
   };
-  const onOnline = () => {
-    if (pendingFailure && state.status === "blocked-offline") void attemptRecovery(false);
+  const onAvailabilityChange = () => {
+    if (state.status !== "idle") updateNotice();
   };
   options.target.addEventListener("vite:preloadError", onPreloadError);
-  options.target.addEventListener("online", onOnline);
-  const unsubscribeDangerousOperation = options.subscribeDangerousOperation((next) => {
-    if (pendingFailure && !next.active && state.status === "blocked-operation") {
-      void attemptRecovery(false);
-    }
-  });
+  options.target.addEventListener("online", onAvailabilityChange);
+  options.target.addEventListener("offline", onAvailabilityChange);
+  const unsubscribeDangerousOperation = options.subscribeDangerousOperation(onAvailabilityChange);
 
   return {
     getState: () => state,
@@ -347,9 +215,7 @@ export function createDeploymentRecoveryCoordinator(options: CoordinatorOptions)
       return () => stateListeners.delete(listener);
     },
     handleFailure,
-    requestManualRefresh() {
-      void attemptRecovery(true);
-    },
+    requestManualRefresh,
     dismiss() {
       setState(IDLE_STATE);
     },
@@ -357,7 +223,8 @@ export function createDeploymentRecoveryCoordinator(options: CoordinatorOptions)
       disposed = true;
       unsubscribeDangerousOperation();
       options.target.removeEventListener("vite:preloadError", onPreloadError);
-      options.target.removeEventListener("online", onOnline);
+      options.target.removeEventListener("online", onAvailabilityChange);
+      options.target.removeEventListener("offline", onAvailabilityChange);
       stateListeners.clear();
     },
   };
@@ -373,13 +240,16 @@ function hardRefreshLocation(target: RecoveryTarget): void {
   target.location.replace(url.toString());
 }
 
-function clearRecoveryQuery(target: RecoveryTarget): boolean {
-  if (!target.location || !target.history) return false;
+function clearRecoveryQuery(target: RecoveryTarget): void {
+  if (!target.location || !target.history) return;
   const url = new URL(target.location.href);
-  if (!url.searchParams.has(RECOVERY_QUERY_KEY)) return false;
+  if (!url.searchParams.has(RECOVERY_QUERY_KEY)) return;
   url.searchParams.delete(RECOVERY_QUERY_KEY);
-  target.history.replaceState(target.history.state, "", url.toString());
-  return true;
+  try {
+    target.history.replaceState(target.history.state, "", url.toString());
+  } catch {
+    console.warn("[DeploymentRecovery] Cannot remove the recovery parameter");
+  }
 }
 
 function recoveryStorage(target: RecoveryTarget): RecoveryStorage | null {
@@ -391,25 +261,19 @@ function recoveryStorage(target: RecoveryTarget): RecoveryStorage | null {
   }
 }
 
-export function installDeploymentRecovery(
-  target: RecoveryTarget = window,
-  buildId = `${__APP_VERSION__}:${__APP_BUILD_TIME__}`,
-): void {
+export function installDeploymentRecovery(target: RecoveryTarget = window): void {
   if (installedCoordinator) return;
-  const recoveryNavigation = clearRecoveryQuery(target);
+  clearRecoveryQuery(target);
   target.__CF_HARD_REFRESH__ = () => hardRefreshLocation(target);
   const storage = recoveryStorage(target);
   installedCoordinator = createDeploymentRecoveryCoordinator({
     target,
     storage,
-    buildId,
-    recoveryNavigation,
     origin: target.location?.origin ?? window.location.origin,
     isOnline: () => target.navigator?.onLine !== false,
     getDangerousOperationSnapshot,
     subscribeDangerousOperation,
-    prepareUpdate: () => preparePwaUpdateForRefresh(target as PwaUpdateBrowserWindow),
-    hardRefresh: () => hardRefreshLocation(target),
+    openCompatibility: () => target.location?.assign("/online.html?__cf_reload=1"),
     getNavigationIntent: () => navigationIntentProvider?.() ?? null,
   });
 }
@@ -418,6 +282,7 @@ export function setDeploymentRecoveryIntentProvider(
   provider: (() => RecoveryNavigationIntent | null) | null,
 ): void {
   navigationIntentProvider = provider;
+  if (!provider) installedCoordinator?.dismiss();
 }
 
 export function reportLazyBoundaryFailure(error: unknown): boolean {

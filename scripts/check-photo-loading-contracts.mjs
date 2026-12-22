@@ -113,7 +113,7 @@ requireText(app, "const PhotoGallery = lazy(loadPhotoGallery);", "lazy gallery c
 requireText(app, 'if (activeTab !== "moments" || !photoListComplete || !hasPhotos', "share stats only for populated Moments");
 requireText(app, 'activeTab !== "timeline" && (!timelineMounted || !photoListComplete)', "no hidden timeline on other cold starts");
 requireText(app, 'if (hasPhotos && !photoListComplete && (activeTab === "timeline" || activeTab === "moments"))', "gallery prewarm during visible pagination");
-requireText(app, "void loadPhotoGallery().catch(reportLazyBoundaryFailure)", "guarded gallery preload");
+requireText(app, "void loadPhotoGallery().catch(", "guarded gallery preload");
 requireText(app, "正在加载照片视图…", "gallery chunk loading state");
 requireText(app, "function PhotoGridSkeleton(", "photo-grid skeleton loading surface");
 requireText(
@@ -479,12 +479,11 @@ assert(
   "privacy-critical auth paths must not discard cleanup promises",
 );
 requireText(auth, "getTokenAuthScope() !== nextScope", "restore token/role drift rejection");
-requireText(auth, "preparePrivatePhotoCachesForScope(nextScope)", "restore authorization ownership");
+requireText(auth, "preparePrivatePhotoCachesForScope(nextScope, !isTemporarySession())", "restore authorization ownership");
 requireText(auth, "getTokenAuthScope(resp.token) !== nextScope", "login token/user scope validation");
-requireText(auth, "preparePrivatePhotoCachesForScope(nextScope)", "account/role ownership");
 requireText(
   auth,
-  "if (await preparePrivatePhotoCachesForScope(nextScope) === false) return;",
+  "if (await preparePrivatePhotoCachesForScope(nextScope, !isTemporarySession()) === false) return;",
   "cross-tab cleanup stale-auth gate",
 );
 assert.equal(
@@ -505,7 +504,7 @@ assert(
   "cross-tab restore must recheck the live token after awaited cleanup",
 );
 assert.equal(
-  (auth.match(/preparePrivatePhotoCachesForScope\(nextScope\)/g) ?? []).length,
+  (auth.match(/preparePrivatePhotoCachesForScope\(nextScope, !isTemporarySession\(\)\)/g) ?? []).length,
   2,
   "login and shared session restoration must both adopt scoped caches",
 );
@@ -520,7 +519,7 @@ requireText(http, "previousScope !== nextScope", "automatic role-change invalida
 requireText(http, "cancelTokenRefresh();", "same-scope refresh mutex cancellation");
 requireText(app, "authCacheOwner(user.id, user.role)", "role-scoped photo list cache");
 requireText(http, "generation !== _authGeneration", "stale refresh generation guard");
-requireText(http, "localStorage.getItem(REFRESH_TOKEN_KEY) !== refreshToken", "stale refresh token guard");
+requireText(http, "readAuth(REFRESH_TOKEN_KEY) !== refreshToken", "stale refresh token guard");
 requireText(http, "requestAuthGeneration === _authGeneration", "stale 401 logout guard");
 requireText(http, "if (requestAuthGeneration !== _authGeneration) return res;", "stale request refresh guard");
 requireText(http, "newToken && requestAuthGeneration === _authGeneration", "stale request replay guard");

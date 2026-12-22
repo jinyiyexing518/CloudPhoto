@@ -113,6 +113,51 @@ test("local auth routing recognizes browser-form IPv6 loopback", () => {
   assert.equal(isLocalSiteHost("cloudphotos.top"), false);
 });
 
+test("partial or silently dropped writes keep the token pair in this document through rotation and logout", async (t) => {
+  const storage = globalThis.localStorage;
+  const fetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.localStorage = storage;
+    globalThis.fetch = fetch;
+  });
+  const token = jwt({ userId: "temporary", role: "viewer" });
+  const rotated = jwt({ userId: "temporary", role: "viewer", revision: 2 });
+  for (const failure of ["quota", "silent"]) {
+    const auth = await import(`${httpUrl}#${failure}`);
+    const values = new Map();
+    globalThis.localStorage = {
+      getItem: key => values.get(key) ?? null,
+      setItem(key, value) {
+        if (key === "cloudphoto_token") {
+          if (failure === "quota") throw new DOMException("Full", "QuotaExceededError");
+          return;
+        }
+        values.set(key, value);
+      },
+      removeItem: key => values.delete(key),
+    };
+    auth.saveStoredAuth(token, "refresh-temporary");
+    assert.equal(auth.isTemporarySession(), true);
+    assert.equal(values.size, 0, "a partial refresh credential must not survive");
+    assert.equal(auth.authHeaders().Authorization, `Bearer ${token}`);
+    let refreshes = 0;
+    globalThis.fetch = async (url, init) => {
+      assert.ok(String(url).endsWith("/auth/refresh"));
+      assert.equal(init.headers.Authorization, "Bearer refresh-temporary");
+      refreshes++;
+      return Response.json({ token: rotated, refreshToken: "rotated" });
+    };
+    assert.deepEqual(await Promise.all([auth.getRefreshedToken(), auth.getRefreshedToken()]), [rotated, rotated]);
+    assert.equal(refreshes, 1);
+    assert.equal(auth.getToken(), rotated);
+    assert.equal(values.size, 0);
+    auth.clearStoredAuth();
+    assert.equal(auth.getToken(), null);
+    assert.equal(await auth.getRefreshedToken(), null);
+    assert.deepEqual(auth.authHeaders(), {});
+  }
+});
+
 test("login waits for same-origin failure before retrying serially on Azure", async (t) => {
   const calls = [];
   let rejectPrimary;

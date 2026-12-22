@@ -1,4 +1,4 @@
-import { defineConfig } from "vite";
+import { build, defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import { VitePWA } from "vite-plugin-pwa";
 import type { WorkboxPlugin } from "workbox-core";
@@ -184,7 +184,7 @@ export const privateMediaCache = {
   },
 } satisfies WorkboxPlugin;
 
-export default defineConfig({
+const sharedConfig = {
   resolve: {
     alias: {
       // Map @cloudphoto/algorithm to the TypeScript source so Vite
@@ -196,8 +196,55 @@ export default defineConfig({
     __APP_VERSION__: JSON.stringify(appVersion),
     __APP_BUILD_TIME__: JSON.stringify(buildTime),
   },
+};
+
+// A separate, opt-in document can start even when a phone cannot fetch ANY
+// hashed assets. Use the same React entry, API settings and styles as the SPA.
+async function buildOnlinePage() {
+  const result = await build({
+    ...sharedConfig,
+    root: clientDir,
+    configFile: false,
+    publicDir: false,
+    plugins: [react(), VitePWA({ disable: true })],
+    build: {
+      write: false,
+      target: "es2019",
+      modulePreload: false,
+      cssCodeSplit: false,
+      assetsInlineLimit: Number.MAX_SAFE_INTEGER,
+      rollupOptions: {
+        input: path.join(clientDir, "src", "main.tsx"),
+        output: { format: "iife", inlineDynamicImports: true },
+      },
+    },
+  });
+  if (Array.isArray(result) || !("output" in result)) throw new Error("Expected a single online bundle");
+  const script = result.output.find((file) => file.type === "chunk");
+  const style = result.output.find((file) => file.fileName.endsWith(".css"));
+  if (result.output.length !== 2 || !script || style?.type !== "asset") {
+    throw new Error("The online page requires one script and one stylesheet");
+  }
+  const template = await readFile(path.join(clientDir, "index.html"), "utf8");
+  const head = template.slice(0, template.indexOf("</head>"));
+  const css = Buffer.from(style.source).toString().replace(/<\/style/gi, "<\\/style");
+  const js = script.code.replace(/<\/script/gi, "<\\/script");
+  return `${head}<meta name="cloudphoto-entry" content="online">
+    <style>${css}</style></head>
+    <body><div id="root">正在打开 Cloud Photo 兼容版…</div><script>${js}</script></body></html>`;
+}
+
+export default defineConfig({
+  ...sharedConfig,
   plugins: [
     react(),
+    {
+      name: "cloudphoto-online-page",
+      apply: "build",
+      async generateBundle() {
+        this.emitFile({ type: "asset", fileName: "online.html", source: await buildOnlinePage() });
+      },
+    },
     VitePWA({
       registerType: "prompt",
       injectRegister: false,
@@ -264,7 +311,7 @@ export default defineConfig({
           "assets/workbox-window*.js",
         ],
         navigateFallback: "/index.html",
-        navigateFallbackDenylist: [/[?&]__cf_reload=\d+(?:&|$)/],
+        navigateFallbackDenylist: [/^\/online\.html(?:\?|$)/, /[?&]__cf_reload=\d+(?:&|$)/],
         skipWaiting: false,
         runtimeCaching: [
           {
@@ -334,7 +381,7 @@ export default defineConfig({
     }),
   ],
   build: {
-    target: "esnext",
+    target: "es2020",
     modulePreload: { polyfill: false },
     rollupOptions: {
       output: {

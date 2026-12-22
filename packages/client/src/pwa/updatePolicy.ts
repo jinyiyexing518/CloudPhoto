@@ -41,7 +41,7 @@ export function isPwaUpdateReady(target: PwaUpdateBrowserWindow): boolean {
 export async function announcePwaUpdate(target: PwaUpdateBrowserWindow): Promise<void> {
   if (isPwaUpdateReady(target)) return;
   const policy = await loadPwaUpdatePolicy();
-  if (policy && await policy.compareAppShell(target) !== "current" && !isPwaUpdateReady(target)) {
+  if (policy && await policy.compareAppShell(target) === "changed" && !isPwaUpdateReady(target)) {
     markPwaUpdateReady(target);
   }
 }

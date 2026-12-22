@@ -13,6 +13,12 @@
       }
     },
     {
+      "route": "/online.html",
+      "headers": {
+        "Cache-Control": "no-store"
+      }
+    },
+    {
       "route": "/",
       "headers": {
         "Cache-Control": "no-cache, must-revalidate"
@@ -128,7 +134,7 @@
   ],
   "navigationFallback": {
     "rewrite": "/index.html",
-    "exclude": ["/assets/*", "/healthz", "/healthz.json", "/deployment.json", "/*.{js,css,ico,png,jpg,jpeg,webp,svg,woff,woff2}"]
+    "exclude": ["/assets/*", "/online.html", "/healthz", "/healthz.json", "/deployment.json", "/*.{js,css,ico,png,jpeg,webp,svg,woff,woff2}"]
   },
   "responseOverrides": {
     "404": {

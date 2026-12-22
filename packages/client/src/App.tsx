@@ -1,5 +1,5 @@
 import { lazy, Suspense } from "react";
-import AuthPage from "./components/auth/AuthPage";
+import AuthPage, { BasicAuthPage } from "./components/auth/AuthPage";
 import ErrorBoundary from "./components/shared/ErrorBoundary";
 import { AuthProvider, useAuth } from "./contexts/AuthContext";
 import { ToastProvider } from "./contexts/ToastContext";
@@ -49,19 +49,11 @@ function App() {
   return (
     <ToastProvider key={user?.id}>
       {loading ? <AppSplash /> : !user ? (
-        <ErrorBoundary
-          label="登录与注册"
-          recovery
-          onError={reportLazyBoundaryFailure}
-        >
+        <ErrorBoundary fallback={<BasicAuthPage onAuthIntent={beginAuthIntent} />}>
           <AuthPage onAuthIntent={beginAuthIntent} />
         </ErrorBoundary>
       ) : (
-        <ErrorBoundary
-          label="照片空间"
-          recovery
-          onError={reportLazyBoundaryFailure}
-        >
+        <ErrorBoundary label="照片空间" recovery>
           <Suspense fallback={<AppSplash />}>
             <AuthenticatedApp />
           </Suspense>

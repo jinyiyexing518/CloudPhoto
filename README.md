@@ -60,7 +60,7 @@ Nginx 反向代理  ← Let's Encrypt SSL · 自动续签
 
 详细部署步骤见 [DEPLOYMENT.md](doc/DEPLOYMENT.md)。
 
-本地开发时，Vite 将所有 `/api/*` 请求代理到 `localhost:7071`。生产环境当前已部署的 `cloudphotos.top` 与 `www.cloudphotos.top` 都解析到 Nginx，优先走同源 `/api`；SWA 默认域名直达 Azure Functions。`cn.cloudphotos.top`、`global.cloudphotos.top` 与 `www` 智能 DNS 分流仍是规划配置，启用前不能作为可用入口。只读请求在线路网络或网关故障时双向回退；照片列表、动态视频、回收站和地理搜索等高成本读取不会仅因 5 秒内未返回响应头就向同一后端重放。写请求默认不重放；精确 `POST /auth/login` 因只执行凭据校验、幂等 `lastLoginAt` upsert 与无状态 token 签发，可在同源线路 transport failure 或 502/503/504/521-524 后串行尝试一次 Azure，绝不 hedge 并发。注册始终只提交一次：`www` 会先识别 Nginx/SWA 落点并选择同源 `/api` 或 Azure Functions，默认 SWA 域名继续固定走主域代理。Backend 发布会幂等确保主域、`www` 与精确 SWA 源都在 Function App CORS allowlist 中并拒绝通配。若注册表单 lazy chunk 被瞬时网络或浏览器策略拦截，失败只降级注册面板并提供“刷新新版”，登录表单继续可用；loader 同时处理普通 rejection 和 Vite 安全接管错误后产生的空模块，hover、focus 和 click 预载都不会再触发整个认证页错误边界。精确 `POST /photos/locations/recover` 不执行任何写入，也可串行回退和在 token refresh 后重放；其他 POST，包括上传、分享创建和位置修改，仍只调用一次。登录页同时监听已持久化和新到达的 PWA update-ready 状态，旧 Service Worker 客户端在未登录时也可通过“立即更新”显式激活等待版本；更新继续复用危险操作门禁，缺少 updater 或失败会显示错误。API 双线路竞速实现保留在独立 lazy chunk 中，登录的串行回退不加载该 chunk；已有会话恢复或用户提交登录/注册时会与认证工作区并行预热，避免把首个认证后请求的延迟转嫁给用户。
+本地开发时，Vite 将所有 `/api/*` 请求代理到 `localhost:7071`。生产环境当前已部署的 `cloudphotos.top` 与 `www.cloudphotos.top` 都解析到 Nginx，优先走同源 `/api`；SWA 默认域名直达 Azure Functions。`cn.cloudphotos.top`、`global.cloudphotos.top` 与 `www` 智能 DNS 分流仍是规划配置，启用前不能作为可用入口。只读请求在线路网络或网关故障时双向回退；照片列表、动态视频、回收站和地理搜索等高成本读取不会仅因 5 秒内未返回响应头就向同一后端重放。写请求默认不重放；精确 `POST /auth/login` 因只执行凭据校验、幂等 `lastLoginAt` upsert 与无状态 token 签发，可在同源线路 transport failure 或 502/503/504/521-524 后串行尝试一次 Azure，绝不 hedge 并发。注册始终只提交一次：`www` 会先识别 Nginx/SWA 落点并选择同源 `/api` 或 Azure Functions，默认 SWA 域名继续固定走主域代理。Backend 发布会幂等确保主域、`www` 与精确 SWA 源都在 Function App CORS allowlist 中并拒绝通配。若注册表单 lazy chunk 被拦截，只有注册面板显示“打开兼容版”，登录表单继续可用。精确 `POST /photos/locations/recover` 不执行任何写入，也可串行回退和在 token refresh 后重放；其他 POST，包括上传、分享创建和位置修改，仍只调用一次。登录页同时监听已持久化和新到达的 PWA update-ready 状态，旧 Service Worker 客户端在未登录时也可通过“立即更新”显式激活等待版本；更新继续复用危险操作门禁，缺少 updater 或失败会显示错误。API 双线路竞速实现保留在独立 lazy chunk 中，登录的串行回退不加载该 chunk；已有会话恢复或用户提交登录/注册时会与认证工作区并行预热，避免把首个认证后请求的延迟转嫁给用户。
 
 上传使用网络感知的加权并发：4G/快网预算 3，未知网络或 3G 预算 2，`saveData`/2G 预算 1；图片权重 1，视频或大文件权重 2，因此快网最多同时 3 张图片或 1 个视频 + 1 张图片，未知网络仍可并发 2 张小图。暂停只冻结新任务，已开始的 XHR 继续完成；批次进度只把成功文件计为完整大小，进行中、失败和取消项保留真实已上传字节。重试及线路回退的实际线传输单调累计并单独用于速度采样，不会把进度重置误算为负速度或把失败补成整文件。仅网络错误、超时、408/425/429/5xx 使用稳定 `uploadId` 重试，并遵守 `Retry-After` 与 60 秒上限的指数 full jitter；其余 4xx 立即显式失败。批次结束会在刷新照片库期间保留传输守卫，并明确显示成功、失败和取消数量；旧暂停状态不会覆盖 settled 结果，最终通知始终同时报告成功与失败数，并在存在时报告取消数。
 
@@ -169,8 +169,8 @@ SWA 与 Nginx 模板统一使用 `Strict-Transport-Security: max-age=31536000; i
 - **激活筛选指示点** — 任意筛选激活时时间线页签标签上出现橙色小点
 - **空相册首次引导** — 空图库直接引导上传第一张照片，不加载照片查看器或空筛选栏；上传卡片支持键盘操作
 - **传输进度横幅** — 上传、下载、回收站 mutation、批量 mutation、文件夹重命名与历史维护任务共用固定横幅；文件夹重命名明确显示 `旧名称 → 新名称`，未知服务端进度时不伪造百分比
-- **跨部署 lazy chunk 自恢复** — 每次生产发布保留最多 24 代、合计不超过 64 MiB 的历史 hashed JS/CSS；首次迁移也会从受 pin 的当前生产 HTML 出发，同源递归抓取其完整 hashed JS/CSS 原始字节，因此发布瞬间仍由旧 active Service Worker 控制的应用壳不会丢失当前代依赖。未来超出窗口的可信同源 chunk 失败再由 React 启动前恢复器最多自动恢复一次。上传、下载、语音、批量、回收站、维护或文件夹重命名期间不激活 waiting worker、不刷新，任务结束后才继续；每个 Tab 使用独立错误边界，界面不显示 chunk URL、SAS 或技术错误
-- **手机登录恢复** — 登录、注册和会话恢复期间，代码加载失败不会自动刷新页面或排队等提交后刷新。后台缓存清理失败时暂停私有缓存，线路优化模块不可用时改用普通串行请求。只在工作区已挂载时允许一次自动恢复；恢复页面即使丢失会话存储也不会再次自动刷新。
+- **跨部署资源恢复** — 保留最多 24 代、合计不超过 64 MiB 的历史 hashed JS/CSS。资源丢失时仅在受影响的面板提供“打开兼容版”，不自动刷新，恢复联网或任务结束也不跳转。登录、传输或批量操作期间不能切换；普通渲染错误仍原地重试。
+- **手机登录与兼容版** — 浏览器限制存储时使用仅当前页面有效的临时登录，不持久化私有照片列表，不启用媒体缓存写入。旧页面卡住时可打开[兼容版](https://cloudphotos.top/online.html?__cf_reload=1)，脚本和样式随 HTML 一次下载，不进入普通首页预加载或离线预缓存。
 - **更新卡住时联网恢复** — 更新信号会先比较当前页面和线上入口，同一版本不重复提示。更新超时后，只有确认同源入口不同、在线且没有登录或传输任务时，才通过 `__cf_reload` 绕过旧离线页面；不会注销 Service Worker 或清空账号数据。
 - **返回顶部按钮** — 滚动 500px 后出现悬浮圆形按钮，一键平滑回顶；侧边栏锁定滚动时隐藏
 - **窗口聚焦自动刷新** — 切回应用时按工作区静默刷新照片页序列（同一完整工作区 5 分钟内不重复，进行中的分页也不重启），多设备编辑无需手动刷新
@@ -235,7 +235,7 @@ SWA 与 Nginx 模板统一使用 `Strict-Transport-Security: max-age=31536000; i
 - **PWA 快速更新模式** — 网页与已安装 App 共用自动更新 Service Worker；首装只预缓存应用壳，功能 chunk 首次使用后缓存；检测到新版本后仅提示并持久化 `update-ready` 状态，必须由用户点击触发更新
 - **PWA 更新传输守卫** — 上传/下载/批量删除/回收站 mutation/语音备注录制或上传/批量 mutation/历史维护任务进行中时，更新按钮禁用并提示任务完成后更新；同一守卫阻止切 Tab、切群组和关闭页面
 - **登录首屏分包** — 未认证访客只加载鉴权壳；工作区、图库与注册表单按用户意图加载，入口 JS 从 179.82 kB 降至 26.58 kB（约 -85%），首屏 CSS 从 128.56 kB 降至 9.38 kB
-- **注册加载失败隔离** — 注册表单 chunk 的一次瞬时失败只显示注册专用降级面板并提供“刷新新版”，不会再让仍可工作的登录表单一起进入总错误页
+- **注册加载失败隔离** — 注册表单加载失败只影响注册面板，登录表单和已输入内容仍可用
 - **更新弹窗延后挂载** — `WhatsNewPopup` 改为独立 lazy chunk，并仅在照片列表完成后通过 `requestIdleCallback(timeout=2000)+fallback` 调度挂载；`AuthenticatedApp` 初始 chunk 从 95.43 kB 降至 92.59 kB（gzip 30.80 kB → 29.98 kB），避免与首批照片请求争抢关键路径
 - **最近更新键盘无障碍** — 弹窗打开后聚焦关闭按钮，Escape 可关闭，Tab/Shift+Tab 会按当前展开内容循环；键盘聚焦会停止自动淡出，关闭动画结束或卸载时仅向仍连接的原元素恢复焦点，更新条目改用带稳定 `aria-controls` 的原生按钮
 - **设置模态键盘隔离** — 设置面板与侧栏共用可堆叠 modal boundary 和 `body` 级 portal；打开后聚焦关闭按钮并动态 trap Tab，Escape 复用维护/回收站关闭保护，从侧栏动作进入设置再关闭时会恢复到原动作，其他按键不会穿透背景
@@ -722,7 +722,7 @@ Production Health 只把 Azure upload step 与紧随其后的 exact-SHA receipt 
 - `cloudphotos.top` 的 Nginx 前端反代透传 SWA 的 `Cache-Control`，不重复覆盖
 - 无 token 冷启动仍先同步撤销私有缓存 owner/generation、内存状态和作用域键，但不再等待 Workbox/Cache Storage/IndexedDB 完整清理才显示登录页；清理 Promise 继续保留并由后续认证 scope 等待。同一 production preview 在 4× CPU、150ms RTT、约 1.6 Mbps 且禁用缓存/SW 时，FCP/LCP 从 1712ms 降至 1376ms（约 -19.6%），表单约 988ms 可交互且 CLS=0；生产 retained-entry 三次 fresh-profile 对照中，登录可见由 1454ms 降至 1024ms（-29.6%），LCP 由 1976ms 降至 1564ms（-20.9%）
 - Service Worker 注册完成后不再重复发起首次 `registration.update()`；standalone/browser 周期从 30 秒/5 分钟降至 5/15 分钟，周期请求约从 120/12 次每小时降至 12/4 次，并受 60 秒前台间隔、可见性、在线状态和 in-flight 去重保护
-- 新建群组与群组设置从认证工作区初始包拆为 hover/focus 预热的独立 lazy chunk；loading 与跨部署失败态可关闭、按 Esc 或遮罩退出并保留“刷新新版”。`AuthenticatedApp` 构建输出从 167.61 kB / gzip 54.65 kB 降至 161.05 kB / gzip 52.95 kB
+- 新建群组与群组设置从认证工作区初始包拆为 hover/focus 预热的独立 lazy chunk；loading 与跨部署失败态可关闭、按 Esc 或遮罩退出，加载失败可打开兼容版。`AuthenticatedApp` 构建输出从 167.61 kB / gzip 54.65 kB 降至 161.05 kB / gzip 52.95 kB
 - 私有本地数据统一由授权 owner/generation 生命周期管理：照片列表、媒体、重要片段统计、诊断和近期公开分享链接在注销/401/切号/角色变化时清理，旧版无归属 moments/share-link 键 fail-closed 删除；应用壳和 `app-code-v1`、界面偏好以及已带 workspace context 的文件夹路径不清理
 - 已认证刷新会先完成账号绑定的上次群组选择恢复，再读取对应授权范围的完整照片缓存并启动服务端目录分页；同一工作区 5 分钟内返回或 focus 不重复拉取页面序列，进行中的请求也不会被 focus 重启。服务端只有在查询前后 Blob ETag fence 未变化且其 ready snapshot/revision 与 Cosmos summary 一致时才返回页面；长媒体 mutation 在每次 Blob 写前续租 token，长目录扫描同时续租 Cosmos/Blob rebuild owner，失去 lease 或遇到 pending server-side copy 就停止而不发布。冷启动首 page 仅渲染最多 24 张 thumbnail/preview 只读预览；完整计数、筛选、文件夹、MemoryMap、统计、故事与 mutation UI 必须等 exact-total 完成，partial page 不写任何列表 cache。时间线和文件夹网格仍只允许 `_th_`/preview derivative，旧缓存缺少衍生图时显示本地占位，不得隐式请求原图；原图仅由显式查看器或下载操作触发。
 

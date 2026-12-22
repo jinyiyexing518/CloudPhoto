@@ -15,6 +15,7 @@ import {
 import "./authenticated.css";
 import { listPhotos, getCachedPhotos, getPersistedPhotos, deletePhoto, movePhotoToFolder, renameFolderApi, setPhotoFavorite, listManagedShareLinks, getAuthGeneration, subscribeToAuthChanges, selectFresherMediaUrl, proxyPhoto, authCacheOwner, isAuthorizationDriftError, PhotoCatalogUpdatingError, PHOTO_PAGE_SIZE, Photo, ManagedShareLink } from "./services/photoApi";
 import { invalidatePhotoListCaches } from "./services/photoListCache";
+import { readPreference, writePreference } from "./services/workspacePreferences";
 import { PHOTO_WORKSPACE_POLICY_MARKER, privatePhotoListCacheKey, resolvePhotoWorkspaceRequest, shouldRefreshPhotoWorkspace } from "./services/photoLoadingPolicy";
 import {
   fallbackMediaSource,
@@ -211,7 +212,7 @@ function scheduleIdleMount(task: () => void) {
 
 function AuxiliaryLazyBoundary({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <ErrorBoundary label={label} recovery onError={reportLazyBoundaryFailure}>
+    <ErrorBoundary label={label} recovery>
       {children}
     </ErrorBoundary>
   );
@@ -460,7 +461,7 @@ interface HomeDiagnosticsSnapshot {
 }
 
 function AppContent() {
-  const { user, logout } = useAuth();
+  const { user, logout, temporary } = useAuth();
   const photoCacheScope = user ? authCacheOwner(user.id, user.role) : "";
   const { currentGroupId, groups, groupsLoaded, selectionRestored } = useGroup();
   const resolvedPhotoWorkspaceId = resolvePhotoWorkspaceRequest({
@@ -476,15 +477,18 @@ function AppContent() {
   const resolvedPhotoWorkspaceIdRef = useRef(resolvedPhotoWorkspaceId);
   resolvedPhotoWorkspaceIdRef.current = resolvedPhotoWorkspaceId;
   const showToast = useToast();
+  useEffect(() => {
+    if (temporary) showToast("临时登录：关闭或刷新此页面后需重新登录。", "info");
+  }, [showToast, temporary]);
   const reportPrivateCacheDegradation = useCallback((error: unknown) => {
     logPrivateCacheDegradation(
       "[PrivateDataCleanup] Cache preparation deferred:",
       error,
     );
-    if (claimPrivateCacheDegradationNotice()) {
+    if (!temporary && claimPrivateCacheDegradationNotice()) {
       showToast("本地私有缓存暂不可用；在线内容可继续使用，下次打开时将重试", "info");
     }
-  }, [showToast]);
+  }, [showToast, temporary]);
   useEffect(() => {
     const target = window as Window & { __CF_CACHE_ERROR__?: unknown };
     const notify = () => {
@@ -509,7 +513,7 @@ function AppContent() {
   const [showInstallGuide, setShowInstallGuide] = useState(false);
   const [updateReady, setUpdateReady] = useState<boolean>(() => isPwaUpdateReady(window as PwaUpdateBrowserWindow));
   const [updatingApp, setUpdatingApp] = useState(false);
-  const [installBannerDismissed, setInstallBannerDismissed] = useState<boolean>(() => localStorage.getItem(INSTALL_BANNER_DISMISSED_KEY) === "1");
+  const [installBannerDismissed, setInstallBannerDismissed] = useState<boolean>(() => readPreference(INSTALL_BANNER_DISMISSED_KEY) === "1");
   const pwaInstall = usePwaInstall();
   const canInstall = pwaInstall.mode === "native";
   const isStandalone = pwaInstall.mode === "installed";
@@ -680,7 +684,7 @@ function AppContent() {
     if (deploymentRecoveryIntent?.activeTab) {
       return deploymentRecoveryIntent.activeTab as ViewTab;
     }
-    const stored = localStorage.getItem(tabKey);
+    const stored = readPreference(tabKey);
     return isWorkspaceTab(stored) ? stored : "timeline";
   });
   const [photos, setPhotos] = useState<Photo[]>([]);
@@ -746,8 +750,11 @@ function AppContent() {
   const [weeklyCardExpanded, setWeeklyCardExpanded] = useState(false);
   const [photoSortAsc, setPhotoSortAsc] = useState(false);
   const [photoSortKey, setPhotoSortKey] = useState<"taken" | "uploaded">("taken");
-  const [gridSize, setGridSize] = useState<GridSize>(() => (localStorage.getItem("cf_grid_size") as GridSize | null) ?? "md");
-  const handleGridSizeChange = (size: GridSize) => { setGridSize(size); localStorage.setItem("cf_grid_size", size); };
+  const [gridSize, setGridSize] = useState<GridSize>(() => {
+    const size = readPreference("cf_grid_size");
+    return size === "sm" || size === "lg" ? size : "md";
+  });
+  const handleGridSizeChange = (size: GridSize) => { setGridSize(size); writePreference("cf_grid_size", size); };
   const uploadToFolderRef = useRef<((files: FileList, folder: string, subject?: string) => Promise<void>) | null>(null);
   const refreshAfterBatchMutationRef = useRef(false);
   const voiceTransferState = getActiveVoiceTransferState(voiceTransferStates);
@@ -902,7 +909,7 @@ function AppContent() {
     if (tab === activeTabRef.current) return true;
     if (blockIfTransferring()) return false;
     setActiveTab(tab);
-    localStorage.setItem(tabKey, tab);
+    writePreference(tabKey, tab);
     window.scrollTo({ top: 0, behavior: "smooth" });
     // Close sidebar when switching to folder view
     if (tab === "folder") closeWorkspaceSidebar();
@@ -1141,7 +1148,8 @@ function AppContent() {
       if (activeTab === "timeline" && hasPhotos) setTimelineMounted(true);
       if (activeTab === "moments" && hasPhotos) setMomentsMounted(true);
     } else if (hasPhotos && !photoListComplete && (activeTab === "timeline" || activeTab === "moments")) {
-      void loadPhotoGallery().catch(reportLazyBoundaryFailure);
+      // The tab boundary owns the action if the actual render also fails.
+      void loadPhotoGallery().catch(() => console.warn("[Gallery] Preload failed"));
     }
   }, [activeTab, hasPhotos, photoListComplete, photosGroupId, resolvedPhotoWorkspaceId]);
 
@@ -1733,7 +1741,7 @@ function AppContent() {
     }
     const uploadWorkflow = await uploadWorkflowPromise;
     if (!uploadWorkflow) {
-      showToast("上传功能加载失败，请刷新新版后重试", "error");
+      showToast("上传组件加载失败，请打开兼容版重试", "error");
       return;
     }
     const [uploadApi, uploadQueue, uploadRetry] = uploadWorkflow;
@@ -2322,7 +2330,7 @@ function AppContent() {
 
   const dismissInstallBanner = () => {
     setInstallBannerDismissed(true);
-    localStorage.setItem(INSTALL_BANNER_DISMISSED_KEY, "1");
+    writePreference(INSTALL_BANNER_DISMISSED_KEY, "1");
   };
 
   const openSettingsTab = (tab: SettingsEntryTab, focusTarget: SettingsFocusTarget = "overview", focusItemId?: string) => {
@@ -2565,6 +2573,7 @@ function AppContent() {
                   <span>@{user?.username}</span>
                   {user?.role === "admin" && <span className="role-badge">Admin</span>}
                 </div>
+                {temporary && <div className="user-menu-sub">临时登录 · 仅当前页面有效</div>}
               </div>
               <button type="button" role="menuitem" tabIndex={-1} className="user-menu-item" onClick={openSettingsFromUserMenu} disabled={folderRenameOperation !== null}>
                 <span className="user-menu-item-icon">⚙️</span> 设置
@@ -2830,7 +2839,7 @@ function AppContent() {
 
         <DeploymentRecoveryNotice />
 
-        {!isStandalone && !installBannerDismissed && !updateReady && (
+        {!temporary && !isStandalone && !installBannerDismissed && !updateReady && (
           <div className="pwa-install-banner">
             <span>{installBannerText}</span>
             <div className="pwa-install-actions">
@@ -3050,7 +3059,6 @@ function AppContent() {
                 key={`timeline:${currentGroupId || "personal"}`}
                 label="时间线"
                 recovery
-                onError={reportLazyBoundaryFailure}
               >
               {filteredPhotos.length === 0 ? (
                 <div className="empty-gallery empty-gallery--actionable">
@@ -3122,7 +3130,6 @@ function AppContent() {
                 key={`moments:${currentGroupId || "personal"}`}
                 label="重要片段"
                 recovery
-                onError={reportLazyBoundaryFailure}
               >
               <Suspense fallback={<PhotoGridSkeleton label="正在加载照片视图…" />}>
                 <PhotoGallery
@@ -3173,7 +3180,6 @@ function AppContent() {
                 key={`folder:${currentGroupId || "personal"}`}
                 label="文件夹"
                 recovery
-                onError={reportLazyBoundaryFailure}
               >
               <Suspense fallback={<PhotoGridSkeleton label="正在加载文件夹照片…" />}><FolderView
                 key={currentGroupId || "personal"}
@@ -3220,7 +3226,6 @@ function AppContent() {
                     key={`map:${currentGroupId || "personal"}`}
                     label="记忆地图"
                     recovery
-                    onError={reportLazyBoundaryFailure}
                   >
                   <Suspense fallback={<div className="loading"><div className="loading-spinner" /><span>加载地图…</span></div>}>
                       <MemoryMap
@@ -3250,12 +3255,14 @@ function AppContent() {
                 ? (activeTab === "capsule" ? renderWorkspaceStatus() : null)
                 : !photoListComplete
                   ? (activeTab === "capsule" ? renderPhotoListProgress() : null)
+                : activeTab === "capsule" && temporary ? (
+                  <div className="loading" role="status">时光胶囊保存在本机，请允许浏览器存储后再使用。其他相册功能仍可使用。</div>
+                )
                 : activeTab === "capsule" && user ? (
                   <ErrorBoundary
                     key={`capsule:${currentGroupId || "personal"}`}
                     label="时光胶囊"
                     recovery
-                    onError={reportLazyBoundaryFailure}
                   >
                   <Suspense fallback={null}>
                     <TimeCapsule
@@ -3284,7 +3291,6 @@ function AppContent() {
                     key={`story:${currentGroupId || "personal"}`}
                     label="自动故事"
                     recovery
-                    onError={reportLazyBoundaryFailure}
                   >
                   <Suspense fallback={null}>
                     <AutoStory photos={photos} />

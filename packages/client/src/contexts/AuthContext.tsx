@@ -13,6 +13,7 @@ import {
   getToken,
   getTokenAuthScope,
   invalidateAuthRefresh,
+  isTemporarySession,
 } from "../services/http";
 import {
   clearPrivatePhotoCaches,
@@ -26,6 +27,7 @@ const logPrivateCacheFailure = () => console.error(PRIVATE_CACHE_FAILURE);
 interface AuthContextValue {
   user: AuthUser | null;
   loading: boolean;
+  temporary: boolean;
   login: (username: string, password: string) => Promise<void>;
   completeAuth: (response: AuthResponse) => Promise<boolean>;
   logout: () => Promise<void>;
@@ -69,7 +71,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       await logout();
       return;
     }
-    if (await preparePrivatePhotoCachesForScope(nextScope) === false) return;
+    if (await preparePrivatePhotoCachesForScope(nextScope, !isTemporarySession()) === false) return;
     if (!controller.signal.aborted && generation === authSyncGeneration.current) {
       currentUserRef.current = nextUser;
       setUser(nextUser);
@@ -124,7 +126,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     saveStoredAuth(resp.token, resp.refreshToken);
     const generation = authSyncGeneration.current;
     if (
-      await preparePrivatePhotoCachesForScope(nextScope) !== false
+      await preparePrivatePhotoCachesForScope(nextScope, !isTemporarySession()) !== false
       && generation === authSyncGeneration.current
       && getToken() === resp.token
     ) {
@@ -171,7 +173,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   // on logout or token replacement, then adopt the replacement account locally.
   useEffect(() => {
     const handleStorage = async (event: StorageEvent) => {
-      if (event.key !== "cloudphoto_token") return;
+      if (event.key !== "cloudphoto_token" || isTemporarySession()) return;
       const currentScope = user ? authCacheOwner(user.id, user.role) : null;
       const replacementScope = event.newValue ? getTokenAuthScope(event.newValue) : null;
       if (replacementScope && replacementScope === currentScope) return;
@@ -211,7 +213,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [cancelAuthSync, restoreCurrentUser, user?.id, user?.role]);
 
   return (
-    <AuthContext.Provider value={{ user, loading, login, completeAuth: saveAuth, logout, updateProfile }}>
+    <AuthContext.Provider value={{ user, loading, temporary: isTemporarySession(), login, completeAuth: saveAuth, logout, updateProfile }}>
       {children}
     </AuthContext.Provider>
   );

@@ -1297,6 +1297,10 @@ const listCache = await importTypeScript(
       JSON.stringify(listCacheLifecycleUrl),
     ),
 );
+assert.equal(await listCache.preparePrivatePhotoCachesForScope("temporary:viewer", false), "degraded");
+await listCache.writePhotoListCache("temporary", { value: [{ name: "private" }], cachedAt: Date.now() });
+assert.equal(availableCacheNames.has("cloudphoto-photo-lists-v1"), false, "temporary logins must not open list storage");
+assert.equal(await listCache.preparePrivatePhotoCachesForScope("saved:viewer"), true);
 responses.set(
   "https://www.cloudphotos.top/__cloudphoto-cache__/photo-lists/legacy-schema",
   new Response(JSON.stringify([{ version: "pre-location-hydration" }]), {

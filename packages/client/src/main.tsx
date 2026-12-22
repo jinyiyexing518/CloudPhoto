@@ -16,8 +16,10 @@ const installWindow = window as Window & PwaUpdateBrowserWindow & {
   __CF_PWA__?: Event;
   __CF_PWA_INSTALLED__?: boolean;
 };
-if ("serviceWorker" in navigator) {
+try {
   installWindow.__CF_SW_CONTAINER__ = navigator.serviceWorker;
+} catch {
+  console.warn("[PWA] Service worker access is restricted");
 }
 installDeploymentRecovery(installWindow);
 
@@ -32,7 +34,7 @@ window.addEventListener("appinstalled", () => {
 let disposePwaUpdateChecks: (() => void) | undefined;
 
 const registerPwa = async () => {
-  if (!("serviceWorker" in navigator)) return;
+  if (!installWindow.__CF_SW_CONTAINER__) return;
   // Browser and installed sessions share the same small app-shell precache.
   // Feature chunks and authorization-bound media are cached only after first use.
   const { registerSW } = await import("virtual:pwa-register");
@@ -78,4 +80,4 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
   </React.StrictMode>
 );
 
-schedulePwaRegistration();
+if (location.pathname !== "/online.html") schedulePwaRegistration();

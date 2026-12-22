@@ -110,6 +110,7 @@ export function clearPrivatePhotoCaches(): Promise<void> {
  */
 export async function preparePrivatePhotoCachesForScope(
   authScope: string,
+  persistent = true,
 ): Promise<PrivateCachePreparation> {
   if (typeof window === "undefined" || !authScope) return false;
   let owner: string | null = null;
@@ -122,16 +123,18 @@ export async function preparePrivatePhotoCachesForScope(
     // Unknown ownership still requires the full reset below.
   }
   try {
-    const needsCleanup = owner !== authScope || !cleanupComplete;
+    const needsCleanup = !persistent || owner !== authScope || !cleanupComplete;
     cleanupStarted = needsCleanup;
     const pendingCleanup = needsCleanup
-      ? queueCacheDeletion(true)
+      ? queueCacheDeletion(persistent)
       : waitForPrivatePhotoCacheCleanup();
     const expectedGeneration = cacheGeneration;
     const reset = await loadPrivateCacheReset();
     reset.removeLegacyData();
     await pendingCleanup;
     if (expectedGeneration !== cacheGeneration) return false;
+    // A page-only login must leave both list persistence and worker media writes off.
+    if (!persistent) return "degraded";
     const enableResult = await reset.enableWrites(
       () => expectedGeneration === cacheGeneration,
     );

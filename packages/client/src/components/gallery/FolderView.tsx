@@ -21,6 +21,7 @@ import {
   isRecentShareLinksContextCurrent,
 } from "../../services/share/shareLinksStore";
 import { reportLazyBoundaryFailure } from "../../pwa/deploymentRecovery";
+import { readPreference, writePreference } from "../../services/workspacePreferences";
 import PhotoIcon from "../shared/PhotoIcon";
 import { ViewerActions, ViewerImage } from "./PhotoViewer";
 import { getPhotoDisplayName } from "./photoCardAccessibility";
@@ -347,11 +348,11 @@ export default function FolderView({
   // Initialize directly from localStorage so the persist effect never sees a stale null on mount.
   // FolderView is always rendered with key={contextKey}, so contextKey is constant per instance.
   const [currentPath, setCurrentPath] = useState<string | null>(() => {
-    const stored = localStorage.getItem(`cf_path_${contextKey}`);
+    const stored = readPreference(`cf_path_${contextKey}`);
     return stored !== null ? stored : photos.length === 0 ? "" : null;
   });
   const [extraFolders, setExtraFolders] = useState<string[]>(() => {
-    const stored = localStorage.getItem(`cf_xf_${contextKey}`);
+    const stored = readPreference(`cf_xf_${contextKey}`);
     try { return stored ? (JSON.parse(stored) as string[]) : []; } catch { return []; }
   });
   const [creatingFolder, setCreatingFolder] = useState(false);
@@ -409,9 +410,9 @@ export default function FolderView({
     hydratedContextRef.current = null;
     historyHydratedRef.current = false;
     applyingPopstateRef.current = false;
-    const storedXF = localStorage.getItem(`cf_xf_${contextKey}`);
+    const storedXF = readPreference(`cf_xf_${contextKey}`);
     try { setExtraFolders(storedXF ? (JSON.parse(storedXF) as string[]) : []); } catch { setExtraFolders([]); }
-    const storedPath = localStorage.getItem(`cf_path_${contextKey}`);
+    const storedPath = readPreference(`cf_path_${contextKey}`);
     setCurrentPath(storedPath !== null ? storedPath : photos.length === 0 ? "" : null);
     hydratedContextRef.current = contextKey;
   }, [contextKey]);
@@ -457,17 +458,13 @@ export default function FolderView({
   // Persist extra folders whenever they change
   useEffect(() => {
     if (hydratedContextRef.current !== contextKey) return;
-    localStorage.setItem(`cf_xf_${contextKey}`, JSON.stringify(extraFolders));
+    writePreference(`cf_xf_${contextKey}`, JSON.stringify(extraFolders));
   }, [extraFolders, contextKey]);
 
   // Persist current path whenever it changes
   useEffect(() => {
     if (hydratedContextRef.current !== contextKey) return;
-    if (currentPath === null) {
-      localStorage.removeItem(`cf_path_${contextKey}`);
-    } else {
-      localStorage.setItem(`cf_path_${contextKey}`, currentPath);
-    }
+    writePreference(`cf_path_${contextKey}`, currentPath);
   }, [currentPath, contextKey]);
 
   // Clear pinned-to-top list whenever the user navigates to a different folder

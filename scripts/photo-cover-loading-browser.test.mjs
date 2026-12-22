@@ -307,6 +307,7 @@ async function createFixtureServer({
   const stalledMediaResponses = new Set();
   const stats = {
     logins: 0,
+    authenticatedGroupReads: 0,
     recoveryNavigations: 0,
     workspaceFailures: 0,
     supportFailures: 0,
@@ -564,6 +565,7 @@ async function createFixtureServer({
       return;
     }
     if (url.pathname === "/api/groups") {
+      if (userForToken(request.headers.authorization)) stats.authenticatedGroupReads++;
       response.writeHead(200, { "content-type": "application/json" });
       response.end("[]");
       return;
@@ -957,6 +959,53 @@ async function submitMobileLogin(page) {
   })()`);
 }
 
+test("refused input focus or a failed sign-in UI still leaves a working phone login and registration", async () => {
+  const executable = await findBrowser();
+  assert.ok(executable);
+  await buildFixtureClient();
+  const fixture = await createFixtureServer({ fenceMode: "real" });
+  const browser = await launchBrowser(executable);
+  try {
+    for (const fault of ["focus", "render"]) {
+      const page = await openPage(browser, `
+        if (${JSON.stringify(fault)} === "focus") {
+          HTMLInputElement.prototype.focus = () => { throw new DOMException("Focus denied", "NotAllowedError"); };
+        } else {
+          const create = Document.prototype.createElementNS;
+          Document.prototype.createElementNS = function(namespace, tag, ...args) {
+            if (tag === "svg" && !window.allowIcons) throw new DOMException("Not supported", "NotSupportedError");
+            return create.call(this, namespace, tag, ...args);
+          };
+        }
+      `);
+      try {
+        await setViewport(page, 390, 844, true);
+        await navigate(page, fixture.origin);
+        await waitFor(() => page.evaluate('!!document.querySelector("#login-panel form,.error-boundary-card")'));
+        await sleep(350);
+        assert.equal(await page.evaluate('document.querySelector(".error-boundary-card")?.innerText ?? ""'), "", fault);
+        assert.equal(await page.evaluate('!!document.querySelector(".auth-basic")'), fault === "render");
+        await page.evaluate('window.allowIcons = true; document.querySelector("#register-tab").click()');
+        await waitFor(() => page.evaluate('!!document.querySelector("#register-panel input[type=email]")'));
+        await page.evaluate('document.querySelector("#login-tab").click()');
+        await submitMobileLogin(page);
+        await waitForCards(page);
+        await page.evaluate('document.querySelector("#user-menu-trigger").click()');
+        await waitFor(() => page.evaluate('!!document.querySelector(".user-menu-item--danger")'));
+        await page.evaluate('document.querySelector(".user-menu-item--danger").click()');
+        await waitFor(() => page.evaluate('!!document.querySelector("#login-panel form")'));
+      } finally {
+        page.close();
+      }
+    }
+    assert.equal(fixture.stats.logins, 2);
+    assert.equal(fixture.stats.recoveryNavigations, 0);
+  } finally {
+    await browser.dispose();
+    await fixture.close();
+  }
+});
+
 test("mobile login survives a bad workspace stylesheet without reloading or resubmitting credentials", async () => {
   const executable = await findBrowser();
   assert.ok(executable, "Chromium is required to verify mobile login");
@@ -1015,6 +1064,111 @@ test("mobile login never reloads for a background cache failure even with per-do
     assert.equal(fixture.stats.logins, 1);
     assert.equal(fixture.stats.recoveryNavigations, 0);
     assert.equal(await page.evaluate('document.body.innerText.includes("刷新新版")'), false);
+  } finally {
+    page.close();
+    await browser.dispose();
+    await fixture.close();
+  }
+});
+
+test("a missing gallery never reloads the signed-in phone and the standalone HTML needs no asset requests", async () => {
+  const executable = await findBrowser();
+  assert.ok(executable);
+  await buildFixtureClient();
+  const fixture = await createFixtureServer({ fenceMode: "real" });
+  const browser = await launchBrowser(executable);
+  const page = await openPage(browser, 'delete Navigator.prototype.serviceWorker');
+  try {
+    await setViewport(page, 390, 844, true);
+    await page.send("Network.setBlockedURLs", { urls: ["*/assets/PhotoGallery-*.js"] });
+    await navigate(page, fixture.origin);
+    await submitMobileLogin(page);
+    await waitFor(() => page.evaluate('!!document.querySelector(".error-boundary-retry")'));
+    await page.evaluate('window.dispatchEvent(new Event("online"))');
+    await sleep(300);
+    assert.equal(fixture.stats.recoveryNavigations, 0, "a workspace import failure must not replace the document");
+    assert.equal(await page.evaluate('!!document.querySelector(".deployment-recovery-notice")'), false,
+      "the inline action must not be duplicated by a second prompt");
+    assert.equal(await page.evaluate('document.querySelector(".error-boundary-retry").innerText'), "打开兼容版");
+    assert.ok(await page.evaluate('document.querySelector(".error-boundary-retry").offsetHeight >= 44'));
+    await page.send("Network.setBlockedURLs", { urls: ["*/assets/*"] });
+    await page.evaluate('document.querySelector(".error-boundary-retry").click()');
+    await waitFor(() => page.evaluate('location.pathname === "/online.html"'));
+    await waitForCards(page);
+    assert.equal(fixture.stats.logins, 1, "a successful login must survive switching to the compatible entry");
+    assert.equal(await page.evaluate(`performance.getEntriesByType("resource").some(r =>
+      new URL(r.name).pathname.startsWith("/assets/"))`), false);
+    assert.equal(await page.evaluate('getComputedStyle(document.querySelector(".photo-grid")).display'), "grid");
+  } finally {
+    page.close();
+    await browser.dispose();
+    await fixture.close();
+  }
+});
+
+test("a blocked first script leaves a working recovery link before React starts", async () => {
+  const executable = await findBrowser();
+  assert.ok(executable);
+  await buildFixtureClient();
+  const fixture = await createFixtureServer();
+  const browser = await launchBrowser(executable);
+  const page = await openPage(browser, "");
+  try {
+    await setViewport(page, 320, 640, true);
+    await page.send("Network.setBlockedURLs", { urls: ["*/assets/*"] });
+    await navigate(page, fixture.origin);
+    await waitFor(() => page.evaluate('getComputedStyle(document.querySelector("#boot-help a")).visibility === "visible"'));
+    await page.evaluate('document.querySelector("#boot-help a").click()');
+    await waitFor(() => page.evaluate('location.pathname === "/online.html"'));
+    await submitMobileLogin(page);
+    await waitForCards(page);
+    assert.equal(fixture.stats.logins, 1);
+    assert.equal(await page.evaluate("!!window.__CF_SW_REGISTRATION__"), false);
+    assert.equal(await page.evaluate('document.documentElement.scrollWidth > innerWidth'), false);
+  } finally {
+    page.close();
+    await browser.dispose();
+    await fixture.close();
+  }
+});
+
+test("blocked phone storage allows a temporary login, folder access and logout without persisting photos", async () => {
+  const executable = await findBrowser();
+  assert.ok(executable);
+  await buildFixtureClient();
+  const fixture = await createFixtureServer({ fenceMode: "real" });
+  const browser = await launchBrowser(executable);
+  const page = await openPage(browser, `
+    for (const key of ["localStorage", "sessionStorage"]) {
+      Object.defineProperty(window, key, { get() { throw new DOMException("Storage blocked", "SecurityError"); } });
+    }
+  `);
+  try {
+    await setViewport(page, 390, 844, true);
+    for (const path of ["/", "/online.html"]) {
+      await navigate(page, fixture.origin + path);
+      if (path === "/") await ensureServiceWorkerControl(page, fixture.origin);
+      else assert.equal(await page.evaluate(`document.querySelector('meta[name="cloudphoto-entry"]')?.content`),
+        "online", "an installed worker must not return its cached shell for the compatibility page");
+      await waitFor(() => page.evaluate('document.querySelector(".auth-panel-header")?.innerText.includes("仅在当前页面有效")'));
+      await submitMobileLogin(page);
+      await waitForCards(page);
+      await page.evaluate('document.getElementById("workspace-tab-folder").click()');
+      await waitFor(() => page.evaluate('!!document.querySelector(".folder-card-open")'));
+      await page.evaluate('document.querySelector(".folder-card-open").click()');
+      await waitFor(() => page.evaluate('!!document.querySelector("#workspace-tabpanel-folder .photo-card")'));
+      assert.equal(await page.evaluate('caches.has("cloudphoto-photo-lists-v1")'), false);
+      assert.equal(await page.evaluate(`caches.has("photo-media-v1").then(async present =>
+        present ? (await (await caches.open("photo-media-v1")).keys()).length : 0)`), 0);
+      assert.equal(await page.evaluate('!!document.querySelector(".error-boundary-card,.deployment-recovery-notice")'), false);
+      await page.evaluate('document.querySelector("#user-menu-trigger").click()');
+      await waitFor(() => page.evaluate('!!document.querySelector(".user-menu-item--danger")'));
+      await page.evaluate('document.querySelector(".user-menu-item--danger").click()');
+      await waitFor(() => page.evaluate('!!document.querySelector("#login-panel form")'));
+    }
+    assert.equal(fixture.stats.logins, 2);
+    assert.equal(fixture.stats.authenticatedGroupReads, 2);
+    assert.equal(fixture.stats.recoveryNavigations, 0);
   } finally {
     page.close();
     await browser.dispose();

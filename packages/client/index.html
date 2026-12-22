@@ -13,9 +13,20 @@
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="apple-touch-icon" sizes="180x180" type="image/png" href="/apple-touch-icon.png" />
     <title>Cloud Photo</title>
+    <style>
+      #boot-help { text-align: center; padding: 32vh 16px 0; font: 16px/1.6 system-ui, sans-serif; color: #334155; animation: boot-wait 4s step-end; }
+      #boot-help a { display: inline-block; padding: 12px; color: #0067b8; }
+      @keyframes boot-wait { from { visibility: hidden; } to { visibility: visible; } }
+    </style>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <div id="boot-help">
+        <strong>Cloud Photo</strong>
+        <p>如果页面一直打不开，请试试兼容版。</p>
+        <a href="/online.html?__cf_reload=1">打开兼容版</a>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

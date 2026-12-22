@@ -6,7 +6,6 @@ import {
   consumeDeploymentRecoveryIntent,
   createDeploymentRecoveryCoordinator,
 } from "./deploymentRecovery.ts";
-import { preparePwaUpdateForRefresh } from "./updatePolicy.ts";
 
 const OLD_FOLDER_CHUNK = "https://cloudphotos.top/assets/FolderView-5-M83veG.js";
 
@@ -23,10 +22,6 @@ class MemoryStorage {
 
   removeItem(key) {
     this.#values.delete(key);
-  }
-
-  values() {
-    return [...this.#values.entries()];
   }
 }
 
@@ -61,44 +56,23 @@ function createDangerousOperationGate(initialActive = false) {
 
 function createFixture({
   active = false,
-  buildId = "1397991e",
   online = true,
   storage = new MemoryStorage(),
-  updater = true,
-  onPrepare,
   getNavigationIntent = () => ({ activeTab: "folder" }),
-  recoveryNavigation = false,
 } = {}) {
   const target = new EventTarget();
   const gate = createDangerousOperationGate(active);
-  const calls = {
-    hardRefresh: 0,
-    prepareUpdate: 0,
-    intents: [],
-  };
+  const calls = [];
   let currentlyOnline = online;
   const coordinator = createDeploymentRecoveryCoordinator({
     target,
     storage,
-    buildId,
-    recoveryNavigation,
     origin: "https://cloudphotos.top",
     isOnline: () => currentlyOnline,
     getDangerousOperationSnapshot: gate.getSnapshot,
     subscribeDangerousOperation: gate.subscribe,
-    prepareUpdate: updater
-      ? async () => {
-        calls.prepareUpdate += 1;
-        return await onPrepare?.();
-      }
-      : undefined,
-    hardRefresh: () => {
-      calls.hardRefresh += 1;
-    },
+    openCompatibility: () => calls.push("open"),
     getNavigationIntent,
-    saveNavigationIntent: (intent) => {
-      calls.intents.push(intent);
-    },
   });
   return {
     calls,
@@ -115,10 +89,6 @@ function createFixture({
       target.dispatchEvent(new Event("online"));
     },
   };
-}
-
-async function flushRecovery() {
-  await new Promise((resolve) => setTimeout(resolve, 0));
 }
 
 test("classifies only same-origin content-hashed JS/CSS deployment chunks", () => {
@@ -159,20 +129,20 @@ test("classifies only same-origin content-hashed JS/CSS deployment chunks", () =
   );
 });
 
-test("trusted Vite preload event recovers URL-less Safari module failures", async () => {
+test("only the original Safari import rejection qualifies for manual recovery", () => {
   const fixture = createFixture();
-  const event = new FakePreloadErrorEvent(
-    new TypeError("Importing a module script failed."),
-  );
-
+  const payload = new TypeError("Importing a module script failed.");
+  const event = new FakePreloadErrorEvent(payload);
   fixture.target.dispatchEvent(event);
-  await flushRecovery();
 
-  assert.equal(event.defaultPrevented, true);
-  assert.equal(fixture.calls.hardRefresh, 1);
+  assert.equal(event.defaultPrevented, false, "the loader must reject rather than resolve to undefined");
+  assert.equal(fixture.coordinator.handleFailure(new TypeError(payload.message)), false);
+  assert.equal(fixture.coordinator.handleFailure(payload), true);
+  assert.equal(fixture.coordinator.getState().status, "unavailable");
+  assert.deepEqual(fixture.calls, []);
 });
 
-test("a Safari import failure during authentication cannot queue a reload after sign-in", async () => {
+test("a Safari import failure during authentication cannot queue a reload after sign-in", () => {
   let workspace = null;
   const fixture = createFixture({ active: true, getNavigationIntent: () => workspace });
   const payload = new TypeError("Importing a module script failed.");
@@ -183,233 +153,70 @@ test("a Safari import failure during authentication cannot queue a reload after 
   workspace = { activeTab: "timeline" };
   fixture.gate.setActive(false);
   fixture.goOnline();
-  await flushRecovery();
   assert.equal(fixture.coordinator.getState().status, "idle");
-  assert.equal(fixture.calls.prepareUpdate, 0);
-  assert.equal(fixture.calls.hardRefresh, 0);
+  assert.deepEqual(fixture.calls, []);
 });
 
-test("a recovery document cannot auto-navigate again even with a fresh storage and another failed import", async () => {
-  const fixture = createFixture({ recoveryNavigation: true });
-  fixture.target.dispatchEvent(new FakePreloadErrorEvent(
+test("repeated JS and CSS failures stay in the document until an explicit compatibility action", () => {
+  const fixture = createFixture({
+    getNavigationIntent: () => ({ activeTab: "folder", workspaceId: "private" }),
+  });
+  for (const payload of [
     new TypeError(`Failed to fetch dynamically imported module: ${OLD_FOLDER_CHUNK}`),
-  ));
-  await flushRecovery();
-  assert.equal(fixture.calls.hardRefresh, 0);
+    new Error("Unable to preload CSS for /assets/AuthenticatedApp-DPp4qXy9.css"),
+  ]) {
+    const event = new FakePreloadErrorEvent(payload);
+    fixture.target.dispatchEvent(event);
+    assert.equal(event.defaultPrevented, false);
+    assert.equal(fixture.coordinator.handleFailure(payload), true);
+    fixture.goOnline();
+  }
+  assert.deepEqual(fixture.calls, []);
+  assert.equal(consumeDeploymentRecoveryIntent(fixture.storage), null);
   fixture.coordinator.requestManualRefresh();
-  await flushRecovery();
-  assert.equal(fixture.calls.hardRefresh, 1);
+  assert.deepEqual(fixture.calls, ["open"]);
+  assert.equal(fixture.storage.getItem("cf_deployment_recovery_intent_v1"), '{"activeTab":"folder"}');
+  assert.deepEqual(consumeDeploymentRecoveryIntent(fixture.storage), { activeTab: "folder" });
 });
 
-test("old FolderView hash 404 performs one update-aware hard refresh", async () => {
-  const fixture = createFixture();
-  const first = new FakePreloadErrorEvent(
-    new TypeError(`Failed to fetch dynamically imported module: ${OLD_FOLDER_CHUNK}`),
-  );
-  const duplicate = new FakePreloadErrorEvent(
-    new TypeError(`Failed to fetch dynamically imported module: ${OLD_FOLDER_CHUNK}`),
-  );
-
-  fixture.target.dispatchEvent(first);
-  fixture.target.dispatchEvent(duplicate);
-  await flushRecovery();
-
-  assert.equal(first.defaultPrevented, true);
-  assert.equal(duplicate.defaultPrevented, true);
-  assert.equal(fixture.calls.prepareUpdate, 1);
-  assert.equal(fixture.calls.hardRefresh, 1);
-  assert.deepEqual(fixture.calls.intents, [{ activeTab: "folder" }]);
-  assert.equal(
-    JSON.stringify(fixture.storage.values()).includes("FolderView"),
-    false,
-    "sessionStorage must not contain internal chunk names",
-  );
-  assert.equal(
-    JSON.stringify(fixture.storage.values()).includes("cloudphotos.top"),
-    false,
-    "sessionStorage must not contain URLs",
-  );
-});
-
-test("a timed-out worker preparation leaves stale-chunk recovery actionable without refreshing", async (t) => {
-  t.mock.timers.enable({ apis: ["setTimeout"] });
-  const pwaWindow = new EventTarget();
-  const started = Promise.withResolvers();
-  pwaWindow.__CF_SW_REGISTRATION__ = {
-    update: async () => {
-      started.resolve();
-      return new Promise(() => {});
-    },
-    installing: null,
-    waiting: null,
-  };
-  const fixture = createFixture({
-    onPrepare: () => preparePwaUpdateForRefresh(pwaWindow),
-  });
-
-  fixture.target.dispatchEvent(new FakePreloadErrorEvent(
-    new TypeError(`Failed to fetch dynamically imported module: ${OLD_FOLDER_CHUNK}`),
-  ));
-  await started.promise;
-  t.mock.timers.tick(6_000);
-  t.mock.timers.reset();
-  await flushRecovery();
-
-  assert.equal(fixture.calls.prepareUpdate, 1);
-  assert.equal(fixture.calls.hardRefresh, 0);
-  assert.equal(fixture.coordinator.getState().status, "exhausted");
-  assert.equal(fixture.coordinator.getState().primaryActionLabel, "刷新新版");
-});
-
-test("missing updater still permits bounded stale-chunk hard refresh recovery", async () => {
-  const fixture = createFixture({
-    onPrepare: async () => "missing-updater",
-  });
-
-  fixture.target.dispatchEvent(new FakePreloadErrorEvent(
-    new TypeError(`Failed to fetch dynamically imported module: ${OLD_FOLDER_CHUNK}`),
-  ));
-  await flushRecovery();
-
-  assert.equal(fixture.calls.prepareUpdate, 1);
-  assert.equal(fixture.calls.hardRefresh, 1);
-});
-
-test("active transfer blocks reload and resumes after the shared gate clears", async () => {
+test("manual recovery rechecks transfers and connectivity without queuing navigation", () => {
   const fixture = createFixture({ active: true });
-  const event = new FakePreloadErrorEvent(
-    new TypeError(`Failed to fetch dynamically imported module: ${OLD_FOLDER_CHUNK}`),
-  );
-
-  fixture.target.dispatchEvent(event);
-  await flushRecovery();
-
-  assert.equal(event.defaultPrevented, true);
-  assert.equal(fixture.calls.hardRefresh, 0);
+  fixture.coordinator.handleFailure(new TypeError(`Failed to fetch dynamically imported module: ${OLD_FOLDER_CHUNK}`));
+  fixture.coordinator.requestManualRefresh();
   assert.equal(fixture.coordinator.getState().status, "blocked-operation");
-  assert.equal(
-    fixture.coordinator.getState().message,
-    "新版资源已发布，当前操作完成后刷新",
-  );
-
+  fixture.goOffline();
   fixture.gate.setActive(false);
-  await flushRecovery();
-
-  assert.equal(fixture.calls.hardRefresh, 1);
-});
-
-test("a transfer that starts during worker activation blocks the final navigation", async () => {
-  let blockOnce = true;
-  let fixture;
-  fixture = createFixture({
-    onPrepare: () => {
-      if (!blockOnce) return;
-      blockOnce = false;
-      fixture.gate.setActive(true);
-    },
-  });
-  fixture.target.dispatchEvent(new FakePreloadErrorEvent(
-    new TypeError(`Failed to fetch dynamically imported module: ${OLD_FOLDER_CHUNK}`),
-  ));
-  await flushRecovery();
-
-  assert.equal(fixture.calls.hardRefresh, 0);
-  assert.equal(fixture.coordinator.getState().status, "blocked-operation");
-
-  fixture.gate.setActive(false);
-  await flushRecovery();
-  assert.equal(fixture.calls.hardRefresh, 1);
-});
-
-test("offline recovery waits for online and updater absence still allows a hard refresh", async () => {
-  const fixture = createFixture({ online: false, updater: false });
-  fixture.target.dispatchEvent(new FakePreloadErrorEvent(
-    new TypeError(`Failed to fetch dynamically imported module: ${OLD_FOLDER_CHUNK}`),
-  ));
-  await flushRecovery();
-
-  assert.equal(fixture.calls.hardRefresh, 0);
   assert.equal(fixture.coordinator.getState().status, "blocked-offline");
-
+  fixture.coordinator.requestManualRefresh();
   fixture.goOnline();
-  await flushRecovery();
-
-  assert.equal(fixture.calls.prepareUpdate, 0);
-  assert.equal(fixture.calls.hardRefresh, 1);
+  assert.equal(fixture.coordinator.getState().status, "unavailable");
+  assert.deepEqual(fixture.calls, []);
+  fixture.coordinator.requestManualRefresh();
+  assert.deepEqual(fixture.calls, ["open"]);
 });
 
-test("a connection lost while preparing the worker defers the network reload", async () => {
-  const fixture = createFixture({
-    onPrepare: () => {
-      if (fixture.calls.prepareUpdate === 1) fixture.goOffline();
-    },
-  });
-  fixture.target.dispatchEvent(new FakePreloadErrorEvent(
-    new TypeError(`Failed to fetch dynamically imported module: ${OLD_FOLDER_CHUNK}`),
-  ));
-  await flushRecovery();
-  assert.equal(fixture.calls.hardRefresh, 0);
-  assert.equal(fixture.coordinator.getState().status, "blocked-offline");
+test("dismissed and disposed notices cannot trigger a deferred navigation", () => {
+  const fixture = createFixture({ online: false });
+  fixture.coordinator.requestManualRefresh();
+  fixture.coordinator.dismiss();
   fixture.goOnline();
-  await flushRecovery();
-  assert.equal(fixture.calls.hardRefresh, 1);
+  assert.equal(fixture.coordinator.getState().status, "idle");
+  fixture.coordinator.dispose();
+  fixture.coordinator.requestManualRefresh();
+  assert.deepEqual(fixture.calls, []);
 });
 
-test("same chunk/build cannot auto-reload twice and leaves an actionable state", async () => {
-  const storage = new MemoryStorage();
-  const first = createFixture({ storage });
-  first.target.dispatchEvent(new FakePreloadErrorEvent(
-    new TypeError(`Failed to fetch dynamically imported module: ${OLD_FOLDER_CHUNK}`),
-  ));
-  await flushRecovery();
-  assert.equal(first.calls.hardRefresh, 1);
-  first.coordinator.dispose();
-
-  const second = createFixture({ storage });
-  second.target.dispatchEvent(new FakePreloadErrorEvent(
-    new TypeError(`Failed to fetch dynamically imported module: ${OLD_FOLDER_CHUNK}`),
-  ));
-  await flushRecovery();
-
-  assert.equal(second.calls.hardRefresh, 0);
-  assert.equal(second.coordinator.getState().status, "exhausted");
-  assert.equal(second.coordinator.getState().primaryActionLabel, "刷新新版");
-  assert.equal(second.coordinator.getState().secondaryActionLabel, "稍后重试");
-});
-
-test("URL-less Safari failures get one recovery for each distinct build", async () => {
-  const storage = new MemoryStorage();
-  const first = createFixture({ buildId: "build-a", storage });
-  first.target.dispatchEvent(new FakePreloadErrorEvent(
-    new TypeError("Importing a module script failed."),
-  ));
-  await flushRecovery();
-  assert.equal(first.calls.hardRefresh, 1);
-  first.coordinator.dispose();
-
-  const second = createFixture({ buildId: "build-b", storage });
-  second.target.dispatchEvent(new FakePreloadErrorEvent(
-    new TypeError("Importing a module script failed."),
-  ));
-  await flushRecovery();
-  assert.equal(second.calls.hardRefresh, 1);
-});
-
-test("blocked session storage never permits an unbounded automatic refresh", async () => {
+test("a blocked session storage write does not prevent explicit recovery", () => {
   const storage = new MemoryStorage();
   storage.setItem = () => {
     throw new DOMException("Storage blocked", "SecurityError");
   };
   const fixture = createFixture({ storage });
 
-  fixture.target.dispatchEvent(new FakePreloadErrorEvent(
-    new TypeError(`Failed to fetch dynamically imported module: ${OLD_FOLDER_CHUNK}`),
-  ));
-  await flushRecovery();
-
-  assert.equal(fixture.calls.hardRefresh, 0);
-  assert.equal(fixture.coordinator.getState().status, "exhausted");
-  assert.equal(fixture.coordinator.getState().primaryActionLabel, "刷新新版");
+  fixture.coordinator.handleFailure(new TypeError(`Failed to fetch dynamically imported module: ${OLD_FOLDER_CHUNK}`));
+  assert.deepEqual(fixture.calls, []);
+  fixture.coordinator.requestManualRefresh();
+  assert.deepEqual(fixture.calls, ["open"]);
 });
 
 test("blocked sessionStorage getter fails closed before React startup", async () => {
@@ -459,7 +266,7 @@ test("recovery intent restores only an allowlisted tab and never stores workspac
   assert.equal(consumeDeploymentRecoveryIntent(storage), null);
 });
 
-test("untrusted business and API failures are not prevented or reloaded", async () => {
+test("untrusted business and API failures are not prevented or reloaded", () => {
   const fixture = createFixture();
   for (const payload of [
     new Error("组件渲染失败"),
@@ -469,9 +276,10 @@ test("untrusted business and API failures are not prevented or reloaded", async 
     const event = new FakePreloadErrorEvent(payload);
     fixture.target.dispatchEvent(event);
     assert.equal(event.defaultPrevented, false);
+    assert.equal(fixture.coordinator.handleFailure(payload), false);
   }
-  await flushRecovery();
-  assert.equal(fixture.calls.hardRefresh, 0);
+  assert.equal(fixture.coordinator.getState().status, "idle");
+  assert.deepEqual(fixture.calls, []);
 });
 
 test("startup and panel contracts install recovery before React and isolate lazy tabs", () => {
@@ -486,7 +294,7 @@ test("startup and panel contracts install recovery before React and isolate lazy
   );
   assert.match(app, /reportLazyBoundaryFailure/);
   assert.match(app, /label="照片空间"[\s\S]*recovery/);
-  assert.match(app, /label="登录与注册"[\s\S]*recovery/);
+  assert.match(app, /<ErrorBoundary fallback=\{<BasicAuthPage onAuthIntent=\{beginAuthIntent\}/);
   assert.match(authenticated, /key=\{`timeline:/);
   assert.match(authenticated, /key=\{`folder:/);
   assert.match(authenticated, /key=\{`map:/);
@@ -521,5 +329,5 @@ test("startup and panel contracts install recovery before React and isolate lazy
   }
   assert.doesNotMatch(boundary, /\{error\.message\s*\|\|/);
   assert.match(boundary, /aria-live=/);
-  assert.match(boundary, /刷新新版/);
+  assert.match(boundary, /打开兼容版/);
 });

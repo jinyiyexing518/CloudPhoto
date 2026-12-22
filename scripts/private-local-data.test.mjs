@@ -2175,13 +2175,13 @@ assert(
 );
 assert(
   auth.includes("getTokenAuthScope() !== nextScope")
-  && auth.includes("preparePrivatePhotoCachesForScope(nextScope)")
+  && auth.includes("preparePrivatePhotoCachesForScope(nextScope, !isTemporarySession())")
   && (auth.match(/restoreCurrentUser\(controller, generation\)/g) ?? []).length === 2,
   "restored sessions must validate and prepare the exact account/role scope before publishing the user",
 );
 assert(
-  auth.includes("await preparePrivatePhotoCachesForScope(nextScope) === false")
-  && auth.includes("await preparePrivatePhotoCachesForScope(nextScope) !== false"),
+  auth.includes("await preparePrivatePhotoCachesForScope(nextScope, !isTemporarySession()) === false")
+  && auth.includes("await preparePrivatePhotoCachesForScope(nextScope, !isTemporarySession()) !== false"),
   "login and cross-tab replacement must publish a fenced degraded session but reject stale auth",
 );
 assert(
