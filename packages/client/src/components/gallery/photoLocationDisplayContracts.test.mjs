@@ -13,7 +13,7 @@ test("both gallery surfaces share the abortable photo identity hook", async () =
     source("usePhotoLocationAddress.ts"),
   ]);
   for (const surface of [timeline, folders]) {
-    assert.match(surface, /usePhotoLocationAddress\(selectedPhoto\)/);
+    assert.match(surface, /usePhotoLocationAddress\(readOnly \? null : selectedPhoto\)/);
     assert.doesNotMatch(surface, /reverseGeocode\(lat, lon\)\.then/);
   }
   assert.match(hook, /new AbortController\(\)/);

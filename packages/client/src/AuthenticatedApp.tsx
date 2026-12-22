@@ -13,15 +13,11 @@ import {
   type ReactNode,
 } from "react";
 import "./authenticated.css";
-import { listPhotos, getCachedPhotos, getPersistedPhotos, deletePhoto, movePhotoToFolder, renameFolderApi, setPhotoFavorite, listManagedShareLinks, getAuthGeneration, subscribeToAuthChanges, selectFresherMediaUrl, proxyPhoto, authCacheOwner, isAuthorizationDriftError, PhotoCatalogUpdatingError, PHOTO_PAGE_SIZE, Photo, ManagedShareLink } from "./services/photoApi";
+import { listPhotos, getCachedPhotos, getPersistedPhotos, deletePhoto, movePhotoToFolder, renameFolderApi, setPhotoFavorite, listManagedShareLinks, getAuthGeneration, subscribeToAuthChanges, selectFresherMediaUrl, proxyPhoto, authCacheOwner, isAuthorizationDriftError, PhotoCatalogUpdatingError, PhotoListProgress, Photo, ManagedShareLink } from "./services/photoApi";
 import { invalidatePhotoListCaches } from "./services/photoListCache";
 import { readPreference, writePreference } from "./services/workspacePreferences";
 import { PHOTO_WORKSPACE_POLICY_MARKER, privatePhotoListCacheKey, resolvePhotoWorkspaceRequest, shouldRefreshPhotoWorkspace } from "./services/photoLoadingPolicy";
-import {
-  fallbackMediaSource,
-  subscribeToPreferredMediaRoute,
-  withCoverRequestState,
-} from "./services/mediaRoute";
+import { subscribeToPreferredMediaRoute } from "./services/mediaRoute";
 import { isPhotoBlobInWorkspace } from "./services/videoCoverRepairPolicy";
 import { hasOpenAriaModal, isGlobalShortcutEligible } from "./keyboard/globalShortcutEligibility";
 import {
@@ -98,6 +94,7 @@ import { isScrollableModalTouchTarget, restoreFocus } from "./components/shared/
 import { usePwaInstall } from "./pwa/usePwaInstall";
 import {
   activatePwaUpdate,
+  announcePwaUpdate,
   isPwaUpdateReady,
   PWA_OFFLINE_READY_EVENT,
   PWA_UPDATE_READY_EVENT,
@@ -105,6 +102,7 @@ import {
 } from "./pwa/updatePolicy";
 import {
   consumeDeploymentRecoveryIntent,
+  consumeUpdateResult,
   reportLazyBoundaryFailure,
   setDeploymentRecoveryIntentProvider,
 } from "./pwa/deploymentRecovery";
@@ -360,52 +358,6 @@ function getQuickDateRanges(referenceDate = new Date()): Record<QuickDateFilter,
   };
 }
 
-function ProgressivePhotoPreviewImage({
-  photo,
-  priority,
-}: {
-  photo: Photo;
-  priority: boolean;
-}) {
-  const sources = [photo.thumbnailUrl, photo.previewUrl].map(url => url && withCoverRequestState(url));
-  const source = sources.find((candidate): candidate is string => !!candidate);
-  const sourceKey = sources.filter(Boolean).join("\n");
-  const [failedSourceKey, setFailedSourceKey] = useState<string | null>(null);
-  const [loadedSourceKey, setLoadedSourceKey] = useState<string | null>(null);
-
-  if (!source || failedSourceKey === sourceKey) {
-    return (
-      <span className="photo-page-preview-placeholder" aria-label="照片缩略图生成中">
-        <PhotoIcon name="image" />
-      </span>
-    );
-  }
-
-  return (
-    <>
-      {loadedSourceKey !== sourceKey && (
-        <span className="photo-page-preview-skeleton" aria-hidden="true" />
-      )}
-      <img
-        className={loadedSourceKey === sourceKey
-          ? "photo-page-preview-image photo-page-preview-image--loaded"
-          : "photo-page-preview-image photo-page-preview-image--loading"}
-        src={source}
-        alt={photo.originalName ?? "照片"}
-        loading={priority ? "eager" : "lazy"}
-        fetchPriority={priority ? "high" : "auto"}
-        onLoad={() => setLoadedSourceKey(sourceKey)}
-        onError={(event) => {
-          setLoadedSourceKey(null);
-          if (!fallbackMediaSource(event.currentTarget, sources)) {
-            setFailedSourceKey(sourceKey);
-          }
-        }}
-      />
-    </>
-  );
-}
-
 const PHOTO_GRID_SKELETON_COUNT = 8;
 
 function PhotoGridSkeleton({ label = "正在加载照片封面…" }: { label?: string }) {
@@ -421,32 +373,6 @@ function PhotoGridSkeleton({ label = "正在加载照片封面…" }: { label?: 
               <span className="photo-grid-skeleton-line photo-grid-skeleton-line--secondary" />
             </span>
           </div>
-        ))}
-      </div>
-    </section>
-  );
-}
-
-function ProgressivePhotoPreview({
-  photos,
-  loaded,
-  total,
-}: {
-  photos: Photo[];
-  loaded: number;
-  total: number;
-}) {
-  return (
-    <section className="photo-page-preview" aria-busy="true" aria-live="polite">
-      <div className="photo-page-progress" role="status">
-        <span className="loading-spinner" aria-hidden="true" />
-        <span>已加载 {loaded} / {total} 张，正在继续加载完整图库…</span>
-      </div>
-      <div className="photo-page-preview-grid" aria-label="已加载的照片预览">
-        {photos.slice(0, PHOTO_PAGE_SIZE).map((photo, index) => (
-          <figure className="photo-page-preview-card" key={photo.name}>
-            <ProgressivePhotoPreviewImage photo={photo} priority={index < 6} />
-          </figure>
         ))}
       </div>
     </section>
@@ -642,18 +568,18 @@ function AppContent() {
   }, [currentGroupId, groupsLoaded, selectionRestored]);
 
   useEffect(() => {
-    const onUpdateReady = () => {
-      setUpdateReady(true);
-    };
+    const onUpdateReady = () => setUpdateReady(isPwaUpdateReady(window as PwaUpdateBrowserWindow));
     const onOfflineReady = () => showToast("已启用离线基础访问", "success");
 
-    window.addEventListener(PWA_UPDATE_READY_EVENT, onUpdateReady as EventListener);
-    window.addEventListener(PWA_OFFLINE_READY_EVENT, onOfflineReady as EventListener);
-    if (isPwaUpdateReady(window as PwaUpdateBrowserWindow)) setUpdateReady(true);
+    window.addEventListener(PWA_UPDATE_READY_EVENT, onUpdateReady);
+    window.addEventListener(PWA_OFFLINE_READY_EVENT, onOfflineReady);
+    onUpdateReady();
+    const landed = consumeUpdateResult();
+    if (landed !== undefined) showToast(landed ? "已更新到最新版本" : "版本切换未完成，请重新检查更新", landed ? "success" : "error");
 
     return () => {
-      window.removeEventListener(PWA_UPDATE_READY_EVENT, onUpdateReady as EventListener);
-      window.removeEventListener(PWA_OFFLINE_READY_EVENT, onOfflineReady as EventListener);
+      window.removeEventListener(PWA_UPDATE_READY_EVENT, onUpdateReady);
+      window.removeEventListener(PWA_OFFLINE_READY_EVENT, onOfflineReady);
     };
   }, [showToast]);
 
@@ -692,7 +618,7 @@ function AppContent() {
   const [photosGroupId, setPhotosGroupId] = useState<string | null>(resolvedPhotoWorkspaceId);
   const [loading, setLoading] = useState(true);
   const [photoListComplete, setPhotoListComplete] = useState(false);
-  const [photoListProgress, setPhotoListProgress] = useState({ loaded: 0, total: 0 });
+  const [photoListProgress, setPhotoListProgress] = useState<PhotoListProgress | null>(null);
   const [showWhatsNewPopup, setShowWhatsNewPopup] = useState(false);
   const [loadError, setLoadError] = useState(false);
   const [uploadProgress, setUploadProgress] = useState<(UploadAggregateProgress & {
@@ -995,7 +921,7 @@ function AppContent() {
     cancelIdleWhatsNewMount.current?.();
     cancelIdleWhatsNewMount.current = null;
     setShowWhatsNewPopup(false);
-    if (loading || showSettings) return;
+    if (loading || !photoListComplete || showSettings) return;
 
     cancelIdleWhatsNewMount.current = scheduleIdleMount(() => {
       if (whatsNewMountRequest.current !== requestId) return;
@@ -1006,7 +932,7 @@ function AppContent() {
       cancelIdleWhatsNewMount.current?.();
       cancelIdleWhatsNewMount.current = null;
     };
-  }, [loading, showSettings]);
+  }, [loading, photoListComplete, showSettings]);
   // Always show header when sidebar opens
   useEffect(() => { if (sidebarOpen) revealHeader(); }, [revealHeader, sidebarOpen]);
   useEffect(() => {
@@ -1140,15 +1066,12 @@ function AppContent() {
   }, [activeTab, filteredPhotos.length, folderCount, momentsDisplayCount, locationCount]);
 
   // Mount expensive panels on first visit, then retain their local UI state.
-  const hasPhotos = photos.length > 0;
+  const hasPhotos = photos.length > 0 || !!photoListProgress?.loaded;
   useEffect(() => {
     if (photoListComplete && photosGroupId === resolvedPhotoWorkspaceId) {
       if (activeTab === "folder") setFolderMounted(true);
       if (activeTab === "timeline" && hasPhotos) setTimelineMounted(true);
       if (activeTab === "moments" && hasPhotos) setMomentsMounted(true);
-    } else if (hasPhotos && !photoListComplete && (activeTab === "timeline" || activeTab === "moments")) {
-      // The tab boundary owns the action if the actual render also fails.
-      void loadPhotoGallery().catch(() => console.warn("[Gallery] Preload failed"));
     }
   }, [activeTab, hasPhotos, photoListComplete, photosGroupId, resolvedPhotoWorkspaceId]);
 
@@ -1263,7 +1186,7 @@ function AppContent() {
     setPhotos([]);
     setPhotosGroupId(resolvedPhotoWorkspaceId);
     setPhotoListComplete(false);
-    setPhotoListProgress({ loaded: 0, total: 0 });
+    setPhotoListProgress(null);
     setSidebarOpen(false);
     setTimelineMounted(false);
     setFolderMounted(false);
@@ -1295,9 +1218,11 @@ function AppContent() {
       setPhotos(stale!);
       setPhotosGroupId(resolvedPhotoWorkspaceId);
       setPhotoListComplete(true);
-      setPhotoListProgress({ loaded: stale!.length, total: stale!.length });
+      setPhotoListProgress(null);
       setLoading(false);
     } else {
+      setPhotoListProgress(null);
+      setPhotoListComplete(false);
       setLoading(true);
     }
     setLoadError(false);
@@ -1313,7 +1238,7 @@ function AppContent() {
           setPhotos(stale!);
           setPhotosGroupId(resolvedPhotoWorkspaceId);
           setPhotoListComplete(true);
-          setPhotoListProgress({ loaded: stale!.length, total: stale!.length });
+          setPhotoListProgress(null);
           setLoading(false);
         }
       }
@@ -1323,21 +1248,17 @@ function AppContent() {
         signal: controller.signal,
         isCurrent,
         onPage: (progress) => {
-          if (!isCurrent()) return;
-          setPhotoListProgress({ loaded: progress.loaded, total: progress.total });
-          if (!hasStale || progress.complete) {
-            setPhotos(progress.photos);
-            setPhotosGroupId(resolvedPhotoWorkspaceId);
-          }
-          setPhotoListComplete(progress.complete || hasStale);
-          if (progress.loaded > 0 || progress.complete) setLoading(false);
+          if (hasStale || !isCurrent() || !progress.loaded) return;
+          setPhotoListProgress(progress);
+          setPhotosGroupId(resolvedPhotoWorkspaceId);
+          setLoading(false);
         },
       });
       if (!isCurrent()) return;
       setPhotos(data);
       setPhotosGroupId(resolvedPhotoWorkspaceId);
       setPhotoListComplete(true);
-      setPhotoListProgress({ loaded: data.length, total: data.length });
+      setPhotoListProgress(null);
       lastPhotoRefreshRef.current = Date.now();
       lastPhotoRefreshWorkspaceRef.current = resolvedPhotoWorkspaceKey;
     } catch (error) {
@@ -1348,7 +1269,7 @@ function AppContent() {
         setPhotos([]);
         setPhotosGroupId(resolvedPhotoWorkspaceId);
         setPhotoListComplete(false);
-        setPhotoListProgress({ loaded: 0, total: 0 });
+        setPhotoListProgress(null);
         return;
       }
       // Always show the error — even when stale data is shown the user needs to
@@ -1359,7 +1280,10 @@ function AppContent() {
           : "加载照片失败，请检查网络或服务器状态",
         error instanceof PhotoCatalogUpdatingError ? "info" : "error",
       );
-      if (!hasStale) setLoadError(true);
+      if (!hasStale) {
+        setPhotoListProgress(null);
+        setLoadError(true);
+      }
     } finally {
       if (fetchAbortRef.current === controller) {
         fetchAbortRef.current = null;
@@ -1543,7 +1467,7 @@ function AppContent() {
         switchTab("story");
       }
       if ((e.key === "s" || e.key === "S") && !e.ctrlKey && !e.metaKey && !e.altKey) {
-        if (activeTabRef.current === "folder") return;
+        if (activeTabRef.current === "folder" || !photoListComplete) return;
         e.preventDefault();
         setSidebarOpen((isOpen) => {
           if (!isOpen) {
@@ -1570,7 +1494,7 @@ function AppContent() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeFiltersCount, blockIfTransferring, fetchPhotos, showToast, transferring]);
+  }, [activeFiltersCount, blockIfTransferring, fetchPhotos, photoListComplete, showToast, transferring]);
 
   // Global drag-over: desktop-only (only attach on non-touch devices)
   useEffect(() => {
@@ -1701,6 +1625,10 @@ function AppContent() {
   }, [showToast]);
 
   const handleUploadToFolder = async (files: FileList, folder: string, subject?: string) => {
+    if (!photoListComplete) {
+      showToast("图库加载完成后可上传", "info");
+      return;
+    }
     if (batchMutationActiveRef.current) {
       showToast(transferGuardMessage, "info");
       return;
@@ -2306,30 +2234,20 @@ function AppContent() {
     if (updatingApp) return;
     setUpdatingApp(true);
     try {
-      const result = await activatePwaUpdate(window as PwaUpdateBrowserWindow);
-      if (result === "blocked-transferring") {
-        showToast("传输进行中，请在传输完成后更新", "info");
-        return;
-      }
-      if (result === "missing-updater") {
-        showToast("更新服务暂不可用，请稍后再试", "error");
-        return;
-      }
-      if (result === "offline" || result === "timed-out") {
-        showToast(result === "offline" ? "联网后再更新" : "更新超时，可继续浏览", "error");
-        return;
-      }
-      setUpdateReady(false);
+      const result = updateReady
+        ? await activatePwaUpdate(window as PwaUpdateBrowserWindow)
+        : await announcePwaUpdate(window as PwaUpdateBrowserWindow);
+      if (result === "updated") return;
+      if (result === "changed") showToast("发现新版本，可立即更新", "info");
+      else if (result === "current") showToast("已是最新版本", "success");
+      else if (result === "blocked-transferring") showToast("传输完成后再更新", "info");
+      else if (result === "timed-out") showToast("版本切换超时，可继续浏览或重试", "error");
+      else showToast(result === "offline" ? "联网后再更新" : "未能确认版本，请稍后重试", "error");
     } catch {
       showToast("更新失败，可继续浏览", "error");
     } finally {
       setUpdatingApp(false);
     }
-  };
-
-  const handleLaterUpdate = () => {
-    (window as PwaUpdateBrowserWindow).__CF_PWA_UPDATE_READY__ = false;
-    setUpdateReady(false);
   };
 
   const dismissInstallBanner = () => {
@@ -2419,16 +2337,19 @@ function AppContent() {
   };
 
   const installBannerText = pwaInstall.mode === "ios" ? "添加到主屏幕" : "安装到设备";
-  const workspaceUnavailable = loading || loadError || photos.length === 0;
+  const workspaceUnavailable = loading || loadError || !hasPhotos || photosGroupId !== resolvedPhotoWorkspaceId;
+  const progressText = photoListProgress
+    ? `已加载 ${photoListProgress.loaded}${photoListProgress.total === null ? "" : ` / ${photoListProgress.total}`} 张`
+    : "";
   const renderPhotoListProgress = () => (
-    <PhotoGridSkeleton
-      label={photoListProgress.total > 0
-        ? `已加载 ${photoListProgress.loaded} / ${photoListProgress.total} 张，正在加载完整图库…`
-        : "正在加载完整图库…"}
-    />
+    <div className="photo-page-progress" role="status">
+      <span className="loading-spinner" aria-hidden="true" />
+      <span>{progressText}，正在整理图库</span>
+      <button type="button" onClick={() => switchTab("timeline")}>先看照片</button>
+    </div>
   );
   const renderWorkspaceStatus = (showPhotoSkeleton = false) => {
-    if (loading) {
+    if (loading || photosGroupId !== resolvedPhotoWorkspaceId) {
       if (showPhotoSkeleton) return <PhotoGridSkeleton />;
       return (
         <div className="loading">
@@ -2519,9 +2440,7 @@ function AppContent() {
         <span className="photo-count">
           {photoListComplete
             ? `${photos.length.toLocaleString()} 张`
-            : photoListProgress.total > 0
-              ? `${photoListProgress.loaded.toLocaleString()} / ${photoListProgress.total.toLocaleString()} 张`
-              : "正在加载…"}
+            : progressText || "正在加载…"}
           {photoListComplete && recentUploads.length > 0 && (
             <span className="photo-count-recent">+{recentUploads.length} 近7天</span>
           )}
@@ -2574,6 +2493,20 @@ function AppContent() {
               </div>
               <button type="button" role="menuitem" tabIndex={-1} className="user-menu-item" onClick={openSettingsFromUserMenu} disabled={folderRenameOperation !== null}>
                 <span className="user-menu-item-icon">⚙️</span> 设置
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                tabIndex={-1}
+                className="user-menu-item app-update-action"
+                disabled={transferring || updatingApp}
+                aria-busy={updatingApp}
+                onClick={() => void handleRefreshToUpdate()}
+              >
+                <span className="user-menu-item-icon" aria-hidden="true">↻</span>
+                {transferring ? "传输完成后更新" : updatingApp
+                  ? (updateReady ? "正在更新…" : "正在检查…")
+                  : updateReady ? "立即更新" : "检查更新"}
               </button>
               <button
                 type="button"
@@ -2822,21 +2755,9 @@ function AppContent() {
           </div>
         )}
 
-        {updateReady && (
-          <div className="pwa-update-banner">
-            <span>{transferring ? "检测到新版本，传输完成后可更新。" : "检测到新版本，点击即可更新。"}</span>
-            <div className="pwa-install-actions">
-              <button disabled={transferring || updatingApp} onClick={() => void handleRefreshToUpdate()}>
-                {transferring ? "传输完成后更新" : updatingApp ? "正在更新…" : "立即更新"}
-              </button>
-              <button className="pwa-install-later" disabled={updatingApp} onClick={handleLaterUpdate}>稍后提醒</button>
-            </div>
-          </div>
-        )}
-
         <DeploymentRecoveryNotice />
 
-        {!temporary && !isStandalone && !installBannerDismissed && !updateReady && (
+        {!temporary && !isStandalone && !installBannerDismissed && (
           <div className="pwa-install-banner">
             <span>{installBannerText}</span>
             <div className="pwa-install-actions">
@@ -3021,6 +2942,15 @@ function AppContent() {
 
         </div>{/* /view-tabs-shell-wrap */}
 
+        {photoListProgress && photosGroupId === resolvedPhotoWorkspaceId
+          && (activeTab === "timeline" || activeTab === "folder") && (
+          <div className="photo-page-progress" role="status" aria-atomic="true">
+            <span>{progressText}</span>
+            <progress aria-label="图库加载进度" value={photoListProgress.total ? photoListProgress.loaded : undefined}
+              max={photoListProgress.total ?? 1} />
+            <span>可先浏览</span>
+          </div>
+        )}
         <div className="workspace-layout">
           <div className="workspace-main">
             {photoListComplete && hasPhotos && (activeTab === "timeline" || activeTab === "moments") && (
@@ -3044,20 +2974,13 @@ function AppContent() {
             >
               {activeTab !== "timeline" && (!timelineMounted || !photoListComplete) ? null : workspaceUnavailable
                 ? (activeTab === "timeline" ? renderWorkspaceStatus(true) : null)
-                : !photoListComplete ? (
-                  <ProgressivePhotoPreview
-                    photos={photos}
-                    loaded={photoListProgress.loaded}
-                    total={photoListProgress.total}
-                  />
-                )
                 : (
               <ErrorBoundary
                 key={`timeline:${currentGroupId || "personal"}`}
                 label="时间线"
                 recovery
               >
-              {filteredPhotos.length === 0 ? (
+              {photoListComplete && filteredPhotos.length === 0 ? (
                 <div className="empty-gallery empty-gallery--actionable">
                   <div className="empty-gallery-icon"><PhotoIcon name="zoom" /></div>
                   <p className="empty-gallery-title">当前筛选没有匹配照片</p>
@@ -3075,11 +2998,13 @@ function AppContent() {
                 </div>
               ) : (
                 <>
-                  <OnThisDayCard photos={photos} onJumpToPhoto={jumpToTimelinePhoto} />
+                  {photoListComplete && <OnThisDayCard photos={photos} onJumpToPhoto={jumpToTimelinePhoto} />}
                   <Suspense fallback={<PhotoGridSkeleton label="正在加载照片视图…" />}>
                     <PhotoGallery
                       key={`timeline:${photoCacheScope}:${resolvedPhotoWorkspaceId ?? "unresolved"}`}
                       photos={filteredPhotos}
+                      progress={photoListProgress}
+                      filters={filters}
                       onDelete={handleDelete}
                       onBatchDelete={handleBatchDeleteWithProgress}
                       onSubjectUpdate={handleSubjectUpdate}
@@ -3168,10 +3093,8 @@ function AppContent() {
               tabIndex={activeTab === "folder" ? 0 : -1}
               hidden={activeTab !== "folder"}
             >
-              {loading || loadError
+              {loading || loadError || photosGroupId !== resolvedPhotoWorkspaceId
                 ? (activeTab === "folder" ? renderWorkspaceStatus(true) : null)
-                : !photoListComplete
-                  ? (activeTab === "folder" ? renderPhotoListProgress() : null)
                 : (folderMounted || activeTab === "folder") ? (
               <ErrorBoundary
                 key={`folder:${currentGroupId || "personal"}`}
@@ -3181,6 +3104,7 @@ function AppContent() {
               <Suspense fallback={<PhotoGridSkeleton label="正在加载文件夹照片…" />}><FolderView
                 key={currentGroupId || "personal"}
                 photos={photos}
+                progress={photoListProgress}
                 onDelete={handleDelete}
                 onBatchDelete={handleBatchDeleteWithProgress}
                 onSubjectUpdate={handleSubjectUpdate}

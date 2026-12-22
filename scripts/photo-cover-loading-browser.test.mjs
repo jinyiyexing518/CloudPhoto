@@ -294,6 +294,10 @@ async function createFixtureServer({
   photoContentType = "image/jpeg",
   photoCount = PHOTO_COUNT,
   catalog,
+  beforePhotoPage,
+  legacyTail,
+  legacyDirect = false,
+  recentChanges = [],
   firstPhotoMetadata,
   metadataGate,
   stalePrecacheHtml = false,
@@ -314,6 +318,7 @@ async function createFixtureServer({
     workspaceFailures: 0,
     supportFailures: 0,
     updateChecks: 0,
+    changeRequests: 0,
     apiPhotos: 0,
     catalogPages: [],
     shareLists: 0,
@@ -591,12 +596,31 @@ async function createFixtureServer({
       response.end("[]");
       return;
     }
+    if (url.pathname === "/api/changelogs") {
+      stats.changeRequests++;
+      response.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
+      response.end(JSON.stringify(recentChanges));
+      return;
+    }
     if (url.pathname === "/api/photos") {
       stats.apiPhotos += 1;
       const user = userForToken(request.headers.authorization);
+      if (beforePhotoPage) await beforePhotoPage(Number(url.searchParams.get("cursor")));
       if (photoListDelayMs > 0) await sleep(photoListDelayMs);
       const photos = user ? photosFor(user.id, includeDerivatives, photoContentType, photoCount) : [];
       if (photos.length && firstPhotoMetadata) Object.assign(photos[0], firstPhotoMetadata);
+      if (legacyTail && user) {
+        if (!legacyDirect && url.searchParams.has("limit")) {
+          response.writeHead(409, { "content-type": "application/json" });
+          response.end(JSON.stringify({ code: "photo-catalog-not-ready" }));
+          return;
+        }
+        response.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
+        response.write(JSON.stringify(photos.slice(0, 24)).slice(0, -1) + ",");
+        await legacyTail;
+        response.end(JSON.stringify(photos.slice(24)).slice(1));
+        return;
+      }
       response.writeHead(user ? 200 : 401, { "content-type": "application/json" });
       if (catalog && user) {
         const limit = Number(url.searchParams.get("limit"));
@@ -981,6 +1005,15 @@ async function submitMobileLogin(page) {
     }
     document.querySelector("#login-panel form").requestSubmit();
   })()`);
+}
+
+async function tap(page, selector) {
+  const point = await page.evaluate(`(() => {
+    const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  })()`);
+  await page.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [point] });
+  await page.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
 }
 
 test("mobile login uses the visibly autofilled fields even without input or change events", async () => {
@@ -1432,14 +1465,93 @@ test("one explicit update can leave a stuck worker and the current login stops o
       || (document.querySelector('script[type=module]')?.src.endsWith("/index-next2026.js")
         && !!window.__CF_SW_REGISTRATION__ && !!document.querySelector(".auth-install-button"))`));
     assert.equal(await page.evaluate('document.querySelector(".auth-error")?.innerText ?? ""'), "");
+    await waitFor(() => page.evaluate('document.body.innerText.includes("已更新到最新版本")'));
     assert.equal(fixture.stats.recoveryNavigations, 1);
     await waitFor(() => fixture.stats.updateChecks >= 2);
     assert.equal(await page.evaluate(`!!document.querySelector('${updateButton}')`), false);
-    assert.equal(await page.evaluate('location.search.includes("__cf_reload")'), false);
+    assert.equal(await page.evaluate('/__cf_(reload|update)/.test(location.search)'), false);
     await submitMobileLogin(page);
     await waitForCards(page);
     assert.equal(fixture.stats.logins, 1);
     assert.equal(await page.evaluate('!!document.querySelector(".pwa-update-banner,.deployment-recovery-notice")'), false);
+  } finally {
+    page.close();
+    await browser.dispose();
+    await fixture.close();
+  }
+});
+
+test("signed-in updates stay in the menu, report progress and confirm a real version change once", async () => {
+  const executable = await findBrowser();
+  assert.ok(executable);
+  await buildFixtureClient();
+  const fixture = await createFixtureServer({
+    fenceMode: "real",
+    recentChanges: [{ id: "latest", date: "2026-12-22", title: "图库更新", desc: "浏览照片" }],
+  });
+  const browser = await launchBrowser(executable);
+  const page = await openPage(browser, "");
+  try {
+    await setViewport(page, 390, 844, true);
+    await page.send("Emulation.setTouchEmulationEnabled", { enabled: true });
+    await navigate(page, fixture.origin);
+    await ensureServiceWorkerControl(page, fixture.origin);
+    await submitMobileLogin(page);
+    await waitForCards(page);
+    await waitFor(() => page.evaluate('!!document.querySelector(".whats-new-close")'));
+    await page.evaluate('document.querySelector(".whats-new-close").click()');
+    await waitFor(() => page.evaluate('!document.querySelector(".whats-new-popup")'));
+    await waitFor(() => page.evaluate("!!window.__CF_SW_REGISTRATION__"));
+    await tap(page, "#user-menu-trigger");
+    await waitFor(() => page.evaluate('document.querySelector(".app-update-action")?.innerText.includes("检查更新")'));
+    await tap(page, ".app-update-action");
+    await waitFor(() => page.evaluate('document.body.innerText.includes("已是最新版本")'));
+    assert.equal(fixture.stats.recoveryNavigations, 0);
+    fixture.publishStuckUpdate();
+    await page.evaluate("window.__CF_SW_REGISTRATION__.update().then(() => true)");
+    await waitFor(() => page.evaluate('document.querySelector(".app-update-action")?.innerText.includes("立即更新")'));
+    assert.equal(await page.evaluate('!!document.querySelector(".pwa-update-banner")'), false);
+    await page.evaluate(`window.addEventListener("pagehide", () => {
+      sessionStorage.setItem("busyAtNavigation", String(document.querySelector(".app-update-action")?.disabled));
+    }, { once: true })`);
+    await tap(page, ".app-update-action");
+    await waitFor(() => page.evaluate('document.querySelector(".app-update-action:disabled")?.innerText.includes("正在更新")'));
+    await waitFor(() => page.evaluate('document.querySelector("script[type=module]")?.src.endsWith("/index-next2026.js")'));
+    await waitForCards(page);
+    assert.equal(await page.evaluate('sessionStorage.getItem("busyAtNavigation")'), "true");
+    await waitFor(() => page.evaluate('document.body.innerText.includes("已更新到最新版本")'));
+    assert.equal(await page.evaluate('/__cf_(reload|update)/.test(location.search)'), false);
+    await waitFor(() => fixture.stats.changeRequests >= 2);
+    assert.equal(await page.evaluate('localStorage.getItem("cf_whats_new_seen")'), "latest");
+    await tap(page, "#user-menu-trigger");
+    await waitFor(() => page.evaluate('document.querySelector(".app-update-action")?.innerText.includes("检查更新")'));
+    assert.equal(await page.evaluate('!!document.querySelector(".whats-new-popup,.pwa-update-banner")'), false);
+    assert.equal(fixture.stats.recoveryNavigations, 1);
+    assert.equal(fixture.stats.logins, 1);
+  } finally {
+    page.close();
+    await browser.dispose();
+    await fixture.close();
+  }
+});
+
+test("the self-contained compatibility page can check the installed build without a worker", async () => {
+  const executable = await findBrowser();
+  assert.ok(executable);
+  await buildFixtureClient();
+  const fixture = await createFixtureServer({ fenceMode: "real" });
+  const browser = await launchBrowser(executable);
+  const page = await openPage(browser, "");
+  try {
+    await setViewport(page, 390, 844, true);
+    await navigate(page, fixture.origin + "/online.html");
+    await submitMobileLogin(page);
+    await waitForCards(page);
+    await page.evaluate('document.querySelector("#user-menu-trigger").click()');
+    await page.evaluate('document.querySelector(".app-update-action").click()');
+    await waitFor(() => page.evaluate('!!document.querySelector(".toast-container")?.innerText.includes("已是最新版本")'));
+    assert.equal(await page.evaluate('!!window.__CF_SW_REGISTRATION__'), false);
+    assert.equal(fixture.stats.recoveryNavigations, 0);
   } finally {
     page.close();
     await browser.dispose();
@@ -1568,6 +1680,138 @@ test("ordinary mobile workspace errors offer an in-place retry, not a version up
     assert.equal(fixture.stats.recoveryNavigations, 0);
     assert.equal(fixture.stats.logins, 1);
   } finally {
+    page.close();
+    await browser.dispose();
+    await fixture.close();
+  }
+});
+
+test("a slow catalog lets you browse the second batch before the final response, without collapsing the grid", async () => {
+  const executable = await findBrowser();
+  assert.ok(executable);
+  await buildFixtureClient();
+  const second = Promise.withResolvers();
+  const last = Promise.withResolvers();
+  const fixture = await createFixtureServer({
+    fenceMode: "real", catalog: { revision: 1 }, photoCount: 224,
+    beforePhotoPage: cursor => cursor === 24 ? second.promise : cursor === 124 ? last.promise : undefined,
+  });
+  const browser = await launchBrowser(executable);
+  const page = await openPage(browser, "");
+  const count = () => page.evaluate('document.querySelectorAll("#workspace-tabpanel-timeline .photo-card").length');
+  try {
+    await setViewport(page, 390, 844, true);
+    await navigate(page, fixture.origin);
+    await submitMobileLogin(page);
+    await waitFor(() => fixture.stats.apiPhotos === 2);
+    await waitFor(() => page.evaluate('!!document.querySelector(".photo-card .img-loaded")'));
+    assert.equal(await count(), 24, "the first page must render actual photo cards");
+    assert.equal(await page.evaluate('!!document.querySelector(".batch-select-btn,.quick-date-chips,.weekly-summary-card,.photo-card-controls button:enabled")'), false);
+    await page.evaluate(`window.firstCover = document.querySelector(".photo-card .img-loaded");
+      document.querySelector(".photo-card-primary").click()`);
+    await waitFor(() => page.evaluate('!!document.querySelector(".modal-content img")'));
+    assert.equal(await page.evaluate('!!document.querySelector(".modal-rename-btn,.modal-action-btn--danger")'), false);
+    second.resolve();
+    await waitFor(() => fixture.stats.apiPhotos === 3);
+    await waitFor(() => page.evaluate('document.querySelector(".photo-page-progress")?.innerText.includes("124")'));
+    await waitFor(async () => await count() === 48);
+    assert.equal(await page.evaluate('!!document.querySelector(".modal-content")'), true);
+    await page.evaluate('document.querySelector(".modal-close").click()');
+    await page.evaluate('window.scrollTo(0, document.documentElement.scrollHeight)');
+    await waitFor(async () => await count() > 48);
+    assert.ok(await count() < 124, "DOM and image loads must remain windowed");
+    assert.equal(await page.evaluate('window.firstCover.isConnected'), true);
+    assert.equal(await page.evaluate('caches.open("cloudphoto-photo-lists-v1").then(c => c.keys()).then(k => k.length)'), 0);
+    await page.evaluate('document.querySelectorAll(".photo-card-primary")[24].click()');
+    await waitFor(() => page.evaluate('document.querySelector(".modal-content")?.ariaLabel?.includes("photo-25.jpg")'));
+    last.resolve();
+    await waitFor(() => page.evaluate('!!document.querySelector(".batch-select-btn")'));
+    assert.ok(await count() > 24);
+    assert.equal(await page.evaluate('document.querySelector(".modal-content")?.ariaLabel?.includes("photo-25.jpg")'), true);
+    assert.equal(await page.evaluate('window.firstCover.isConnected'), true);
+    assert.equal(await page.evaluate('!!document.querySelector(".photo-page-progress")'), false);
+    assert.deepEqual(fixture.stats.catalogPages.map(p => p.limit), [24, 100, 100]);
+    assert.equal(fixture.stats.logins, 1);
+    assert.equal(fixture.stats.media.some(r => r.path.includes("/original-")), false);
+  } finally {
+    second.resolve();
+    last.resolve();
+    page.close();
+    await browser.dispose();
+    await fixture.close();
+  }
+});
+
+test("folders show real photos while an unpaged library is still arriving, without enabling incomplete edits", async () => {
+  const executable = await findBrowser();
+  assert.ok(executable);
+  await buildFixtureClient();
+  const tail = Promise.withResolvers();
+  const fixture = await createFixtureServer({
+    fenceMode: "real", photoCount: 125, legacyTail: tail.promise,
+    firstPhotoMetadata: { folder: "Trips/Mountains" },
+  });
+  const browser = await launchBrowser(executable);
+  const page = await openPage(browser, `
+    if (location.origin === ${JSON.stringify(fixture.origin)}) {
+      localStorage.setItem("cloudphoto_token", ${JSON.stringify(jwt("legacy-folder", "admin"))});
+      localStorage.setItem("cf_tab_legacy-folder", "folder");
+    }
+  `);
+  try {
+    await setViewport(page, 390, 844, true);
+    await navigate(page, fixture.origin);
+    await waitFor(() => page.evaluate('!!document.querySelector(".folder-card-open")'));
+    assert.equal(await page.evaluate('document.querySelector(".photo-page-progress").innerText.includes("24 张")'), true);
+    assert.equal(await page.evaluate('!!document.querySelector(".folder-new-btn,.folder-card-delete-btn,.folder-card-rename-btn")'), false);
+    assert.deepEqual(await page.evaluate('Array.from(document.querySelectorAll(".folder-card-open"), b => b.ariaLabel)'),
+      ["打开文件夹 (未分类)，已加载 23 张照片", "打开文件夹 Trips，已加载 1 张照片"]);
+    await page.evaluate('document.querySelectorAll(".folder-card-open")[1].click()');
+    await waitFor(() => page.evaluate('document.querySelector(".folder-card-name")?.innerText === "Mountains"'));
+    await page.evaluate('document.querySelector(".folder-breadcrumb-btn").click()');
+    await waitFor(() => page.evaluate('document.querySelectorAll(".folder-card-open").length === 2'));
+    await page.evaluate('document.querySelector(".folder-card-open").click()');
+    await waitForCards(page);
+    assert.equal(await page.evaluate('!!document.querySelector(".batch-select-btn,.folder-upload-card,.photo-card-controls button:enabled")'), false);
+    await page.evaluate('document.querySelector(".photo-card-primary").click()');
+    await waitFor(() => page.evaluate('!!document.querySelector(".modal-content")'));
+    assert.equal(await page.evaluate('!!document.querySelector(".modal-rename-btn,.modal-action-btn--danger")'), false);
+    tail.resolve();
+    await waitFor(() => page.evaluate('!!document.querySelector(".folder-upload-card")'));
+    assert.equal(await page.evaluate('!!document.querySelector(".modal-content .modal-rename-btn")'), true);
+    assert.equal(await page.evaluate('document.querySelector(".photo-count").innerText.includes("125")'), true);
+    assert.equal(await page.evaluate('document.querySelector(".modal-nav-counter").innerText.includes("124")'), true);
+    assert.equal(fixture.stats.apiPhotos, 2, "one paged attempt and one streamed legacy response");
+  } finally {
+    tail.resolve();
+    page.close();
+    await browser.dispose();
+    await fixture.close();
+  }
+});
+
+test("an older server ignoring limit can paint the first photos before its array ends", async () => {
+  const executable = await findBrowser();
+  assert.ok(executable);
+  await buildFixtureClient();
+  const tail = Promise.withResolvers();
+  const fixture = await createFixtureServer({
+    fenceMode: "real", photoCount: 125, legacyDirect: true, legacyTail: tail.promise,
+  });
+  const browser = await launchBrowser(executable);
+  const page = await openPage(browser, "");
+  try {
+    await setViewport(page, 390, 844, true);
+    await navigate(page, fixture.origin);
+    await submitMobileLogin(page);
+    await waitFor(() => page.evaluate('!!document.querySelector(".photo-card .img-loaded")'));
+    assert.equal(await page.evaluate('document.querySelectorAll(".photo-card").length'), 24);
+    assert.equal(await page.evaluate('!!document.querySelector(".batch-select-btn")'), false);
+    tail.resolve();
+    await waitFor(() => page.evaluate('document.querySelector(".photo-count")?.innerText.includes("125")'));
+    assert.equal(fixture.stats.apiPhotos, 1);
+  } finally {
+    tail.resolve();
     page.close();
     await browser.dispose();
     await fixture.close();
@@ -1792,14 +2036,7 @@ test("batch selection keeps cards, covers and visible action icons in place acro
   `);
   const active = '[role="tabpanel"]:not([hidden])';
   const click = selector => page.evaluate(`document.querySelector('${active} ${selector}').click()`);
-  const tapFooter = async () => {
-    const point = await page.evaluate(`(() => {
-      const r = document.querySelector('${active} .delete-btn').getBoundingClientRect();
-      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-    })()`);
-    await page.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [point] });
-    await page.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
-  };
+  const tapFooter = () => tap(page, `${active} .delete-btn`);
   const measure = () => page.evaluate(`(() => {
     const panel = document.querySelector('${active}');
     const bounds = el => {

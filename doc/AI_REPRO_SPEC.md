@@ -22,7 +22,7 @@
 2.29 文件夹路径刷新持久化：FolderView 使用惰性 useState 初始器从 localStorage 直接读取 currentPath 和 extraFolders，确保刷新页面后立即回到上次所在文件夹，而不是重置到根目录；persist effect 使用 hydratedContextRef 防止首次渲染覆盖
 2.30 删除确认弹窗必须通过 createPortal(…, document.body) 渲染，避免受父元素 transform/overflow 影响导致 position:fixed 偏移出视口
 2.31 批量删除与清空回收站进度：AuthenticatedApp.tsx 中新增 deleteProgress state（done/total/label）；handleBatchDeleteWithProgress 顺序调用 deletePhoto 并逐步更新进度；transferring 条件包含 deleteProgress !== null；transfer-banner 新增 deleteProgress 分支（🗑️ 图标 + 百分比 + 进度轨道）；TrashView 内部有独立 emptyProgress state，渲染 .trash-empty-progress 内联进度块（复用 transfer-banner-* CSS 类）；清空过程中"清空回收站"和"全部恢复"按钮 disabled
-2.32 WhatsNewPopup：`packages/client/src/components/whats-new/WhatsNewPopup.tsx`；CHANGELOG 数组含 id/date/icon/title/desc 字段；getRecentEntries() 过滤 3 天内条目；localStorage key cf_whats_new_seen 存储最近已见日期；仅当有比已见日期更新的条目时展示；createPortal 渲染到 document.body；requestAnimationFrame 驱动倒计时进度条（100→0），AUTO_DISMISS_MS=10000；关闭后写入 latestDate 到 localStorage；新功能只需向 CHANGELOG 头部追加条目
+2.32 WhatsNewPopup：`packages/client/src/components/whats-new/WhatsNewPopup.tsx` 在完整图库空闲后读取最近 7 天的更新。按服务端或静态清单的最新条目 ID 识别同一批更新，使用 `cf_whats_new_seen` 偏好和页面内记录避免重复弹出，不能因展示时对修复条目重新分组而选错最新 ID。其他菜单或弹窗正在使用时不要覆盖。无交互 5 秒后淡出，淡出持续 4 秒。
 2.33 详情弹窗移动端垂直居中：media query 内 .modal-content 使用 margin: auto（替代 margin: 0）；max-height 改为 none；overlay 保持 align-items: flex-start + overflow-y: auto，实现"有空间时居中、超高时从顶部滚动"的标准 flex 模式
 2.34 视频缩略图居中裁剪：.photo-thumbnail video 与 img 共用同一规则块，均设置 width:100%; height:100%; object-fit:cover; object-position:center；hover 缩放同步适用于 video 元素
 2.35 历史上的今天（OnThisDayCard）：`packages/client/src/components/on-this-day/OnThisDayCard.tsx`；Props: photos: Photo[], onJumpToPhoto?: (name: string) => void；过滤 photos 中月日与今天一致且年份小于当年的照片；按年分组，显示缩略图 + 「X年前」标签；默认展示前 6 张，「+N」按钮展开；整体渲染在 AuthenticatedApp.tsx 时间线分支的 PhotoGallery 上方；CSS 前缀 .otd-*
@@ -114,9 +114,9 @@ VitePWA 使用 prompt registration，generated SW 只能在收到 `SKIP_WAITING`
 
 2.104 图库按需加载与详情契约：本节将 2.101 的 `AuthenticatedApp` 预算收紧到 raw ≤151,000 B、gzip ≤49,500 B。`FilterBar`、`LocationSearchPanel`、`geocode` 必须按使用加载且不进入 HTML 预载或 SW 预缓存。冷启动空图库和文件夹根目录不得挂载隐藏时间线、下载 `PhotoGallery` 或为隐藏卡片请求图片；打开重要片段时一次分享列表读取同时供照片和侧栏使用，切换空间取消旧请求。工作区摘要只遍历完整目录，日期格式化器按中文显示格式复用。渐进图片、卡片与查看器共用带签名的封面请求键；已加载缩略图的普通静态照片在需要高清预览时只新增当前 preview，不预取前后两张图片或自动申请附件票据。时间线与文件夹详情的翻页、关闭及全屏控件不得离开媒体区，窄屏重命名和位置搜索不得横向裁切；延迟的收藏结果不得替换之后选中的照片。`scripts/photo-cover-loading-browser.test.mjs` 用隔离 Chromium 与本地请求计数验证这些场景。
 
-2.105 手机登录恢复契约：登录、注册预载期间先登记操作，保存会话或提交结束后释放；刷新前复核联网与操作状态。恢复导航的 `__cf_reload` 必须绕过旧 SW 应用壳；`app-code-v1` 对 JS/CSS 读写校验 HTTP 状态和 MIME，错误命中仅重取该文件。已有 waiting worker 不重复更新，控制器存在时可在 idle 注册前找回 registration；无控制器时等待激活，有控制器时等待控制权切换，每次等待最多 6 秒。安装入口资源失败或仅支持静态 display-mode 的 WebView 不得阻断登录；普通渲染错误原地重试。隔离 Chromium 覆盖登录中样式失败、旧缓存误存 HTML、可选入口缺失、精简浏览器 API 和非版本错误。
+2.105 手机登录恢复契约：登录、注册预载期间先登记操作，保存会话或提交结束后释放；刷新前复核联网与操作状态。恢复导航的 `__cf_reload` 必须绕过旧 SW 应用壳；`app-code-v1` 对 JS/CSS 读写校验 HTTP 状态和 MIME，错误命中仅重取该文件。已有 waiting worker 不重复更新，控制器存在时可在 idle 注册前找回 registration；无控制器时等待激活，有控制器时等待控制权切换，每次等待最多 1.5 秒。安装入口资源失败或仅支持静态 display-mode 的 WebView 不得阻断登录；普通渲染错误原地重试。隔离 Chromium 覆盖登录中样式失败、旧缓存误存 HTML、可选入口缺失、精简浏览器 API 和非版本错误。
 
-2.106 图库复访契约：首批 24、续页最多 100，进度使用实际 loaded，完整前只复制最初 24 张预览。仅完整、非重复、未过期且全部媒体（含语音）剩余有效期超过 10 分钟的列表可携带 `ifCatalogTag`。标记绑定账号、角色、scope、目录版本、snapshot、revision 和总数，不能替代授权、成员检查或两次 Blob fence 读取。仅首批可返回 `unchanged: true`，必须核对标记、revision、total 与当前缓存，不重签、不延长一小时缓存寿命。目录变化、旧服务端、标记缺失和链接临期须保留正常加载路径。文件夹默认 6 张、展开后按 24 张渲染，完整集合继续用于全选和查看器导航。
+2.106 图库复访契约：首批 24、续页最多 100，进度使用实际 loaded，完整前通过有界窗口读取已收到的照片。仅完整、非重复、未过期且全部媒体（含语音）剩余有效期超过 10 分钟的列表可携带 `ifCatalogTag`。标记绑定账号、角色、scope、目录版本、snapshot、revision 和总数，不能替代授权、成员检查或两次 Blob fence 读取。仅首批可返回 `unchanged: true`，必须核对标记、revision、total 与当前缓存，不重签、不延长一小时缓存寿命。目录变化、旧服务端、标记缺失和链接临期须保留正常加载路径。完整图库中的文件夹默认 6 张、展开后按 24 张渲染，完整集合继续用于全选和查看器导航。
 
 2.107 批选布局契约：在时间线、文件夹和重要片段，进入批选、勾选和退出时，同一照片的卡片、封面、文件名、底栏和每个操作图标保持位置和尺寸。选择标记叠加在封面右上角；播放、移动、收藏、删除按钮保持可见，批选期间原生禁用且不可聚焦，点击该行仍由主按钮选择。窄屏工具栏横向滚动。文件夹不能因批选或全选自动改变渲染数量，主动展开后补出的卡片沿用选中状态。用真实 Chromium 在 320、390、1024px 同时验证图标可见性和几何，覆盖 GIF、窄卡片换行与 1280×1220 窗口下的滚动条分列临界点。手机视口须用原生触摸事件点按删除图标所在位置，确认只切换选择状态，不打开删除弹窗，悬停过渡结束后卡片仍在原位。
 
@@ -129,6 +129,10 @@ VitePWA 使用 prompt registration，generated SW 只能在收到 `SKIP_WAITING`
 2.111 原首页照片空间契约：携带旧 worker 的正常 `/` 导航必须优先重验证线上入口，不替换另一标签页的文档和输入。4 秒超时、失败或无效响应才降级到独立键 `index.html?__cf_offline=1` 下具备 SHA-256 完整性校验的离线页面。工作区不得静态依赖安装模块；在整个登录和浏览流程持续拒绝内联 SVG、显示模式查询、安装脚本、偏好访问、`Promise.allSettled` 或工作区 CSS 时，正常网址必须仍能显示带样式的相册，无需跳转或重发凭据。样式恢复脚本与样式文本仅在失败时按需加载，不进入首页预加载及离线预缓存。
 
 2.112 手机自动填充登录契约：登录请求从当前表单的原生输入框取值，不能依赖 `input` 或 `change` 事件是否送达。用户名去除首尾空格，密码保留原值。切换登录和注册页签时保留填写状态；自动填充修正之前的必填错误后可直接提交。正常登录与简洁表单均覆盖静默填充、输入框值覆盖旧状态、拒绝后保留内容和更正重试；必须检查真正提交的字段，不能让测试服务对空值也返回成功。
+
+2.113 渐进浏览（替代 2.94 中完整目录前禁用文件夹的限制）：冷启动首批 24 张即可浏览时间线、进入文件夹和打开详情。后续批次增加可浏览范围，滚动时按 24 张扩展渲染窗口，完整结果到达后不收起网格，查看器根据照片名维持当前位置。未完成的文件夹只标注已加载数量；筛选、聚合、编辑、自动修复和列表缓存不得消费半份目录。旧接口的 JSON 数组和目录未就绪时的回退数组均按流处理，覆盖跨块 UTF-8、引号、嵌套对象与损坏尾部。浏览器测试须暂停末页，验证第二批照片能打开、首张封面未重新挂载。
+
+2.114 手动更新：头像菜单取代顶部常驻提示，登录页保留已确认的更新入口。用户点按后重新比对同源入口；相同则提示已是最新，不执行无效导航。兼容版按同一构建的 `cloudphoto-build` 比对。worker 不可用或卡住时只有已验证的不同入口才可切换，切换前仍须在线、无受保护操作。按钮保持忙碌直到离页，8 秒未离页则报超时；目标页清理 `__cf_reload`、`__cf_update`，仅实际入口匹配预期版本时确认成功。
 
 ## 1. 目标
 

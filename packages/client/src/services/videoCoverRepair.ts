@@ -284,7 +284,7 @@ const INITIAL_REPAIR_STATE: VideoCoverRepairState = {
   attempts: 0,
 };
 
-export function useVideoCoverRepair(photo: Photo) {
+export function useVideoCoverRepair(photo: Photo, enabled = true) {
   const targetRef = useRef<HTMLDivElement>(null);
   const subscriptionRef = useRef<ReturnType<typeof videoCoverRepairQueue.subscribe> | null>(null);
   const [state, setState] = useState<VideoCoverRepairState>(INITIAL_REPAIR_STATE);
@@ -295,7 +295,7 @@ export function useVideoCoverRepair(photo: Photo) {
 
   useEffect(() => {
     setState(INITIAL_REPAIR_STATE);
-    if (!photo.contentType.startsWith("video/")) {
+    if (!enabled || !photo.contentType?.startsWith("video/")) {
       subscriptionRef.current = null;
       return;
     }
@@ -359,6 +359,7 @@ export function useVideoCoverRepair(photo: Photo) {
       subscriptionRef.current = null;
     };
   }, [
+    enabled,
     photo.contentType,
     photo.name,
     photo.previewUrl,

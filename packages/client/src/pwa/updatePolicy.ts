@@ -7,17 +7,19 @@ export interface PwaUpdateBrowserWindow extends EventTarget, Partial<Pick<Window
   __CF_PWA_UPDATE_READY__?: boolean;
   __CF_SW_REGISTRATION__?: ServiceWorkerRegistration;
   __CF_SW_CONTAINER__?: ServiceWorkerContainer;
-  __CF_HARD_REFRESH__?: () => void;
+  __CF_HARD_REFRESH__?: (build: string) => void;
 }
 
 export type PwaUpdateActivationResult =
   | "updated"
+  | "current"
+  | "unknown"
   | "offline"
   | "blocked-transferring"
   | "missing-updater"
   | "timed-out";
 
-export type PwaUpdatePreparationResult = "ready" | "network-ready" | "missing-updater" | "timed-out" | "blocked-transferring";
+export type PwaUpdatePreparationResult = "ready" | "missing-updater" | "timed-out" | "blocked-transferring";
 
 export async function loadPwaUpdatePolicy() {
   try {
@@ -28,8 +30,9 @@ export async function loadPwaUpdatePolicy() {
   }
 }
 
-export function markPwaUpdateReady(target: PwaUpdateBrowserWindow): void {
-  target.__CF_PWA_UPDATE_READY__ = true;
+export function markPwaUpdateReady(target: PwaUpdateBrowserWindow, ready = true): void {
+  if (isPwaUpdateReady(target) === ready) return;
+  target.__CF_PWA_UPDATE_READY__ = ready;
   target.dispatchEvent(new Event(PWA_UPDATE_READY_EVENT));
 }
 
@@ -37,37 +40,22 @@ export function isPwaUpdateReady(target: PwaUpdateBrowserWindow): boolean {
   return target.__CF_PWA_UPDATE_READY__ === true;
 }
 
-export async function announcePwaUpdate(target: PwaUpdateBrowserWindow): Promise<void> {
-  if (isPwaUpdateReady(target)) return;
+export async function announcePwaUpdate(target: PwaUpdateBrowserWindow) {
+  if (target.navigator?.onLine === false) return "offline";
   const policy = await loadPwaUpdatePolicy();
-  if (policy && await policy.compareAppShell(target) === "changed" && !isPwaUpdateReady(target)) {
-    markPwaUpdateReady(target);
-  }
+  const status = policy ? await policy.compareAppShell(target) : "unknown";
+  markPwaUpdateReady(target, typeof status === "object");
+  return typeof status === "object" ? "changed" : status;
 }
 
 export async function activatePwaUpdate(
   target: PwaUpdateBrowserWindow,
 ): Promise<PwaUpdateActivationResult> {
-  const offline = () => target.navigator?.onLine === false;
   if (getDangerousOperationSnapshot().active) return "blocked-transferring";
-  if (offline()) return "offline";
-  const prepared = await preparePwaUpdateForRefresh(target);
-  if (prepared !== "ready" && prepared !== "network-ready") return prepared;
-  if (!target.__CF_HARD_REFRESH__) return "missing-updater";
-  if (getDangerousOperationSnapshot().active) return "blocked-transferring";
-  if (offline()) return "offline";
-  target.__CF_HARD_REFRESH__();
-  return "updated";
-}
-
-export async function preparePwaUpdateForRefresh(
-  target: PwaUpdateBrowserWindow,
-): Promise<PwaUpdatePreparationResult> {
+  if (target.navigator?.onLine === false) return "offline";
   const policy = await loadPwaUpdatePolicy();
-  if (!policy) return "missing-updater";
-  const result = await policy.prepareWorker(target);
-  // Some mobile workers cannot finish activation until this document leaves.
-  // The recovery URL bypasses the old shell, but only use it after verifying a different live entry.
-  if (result === "timed-out" && await policy.compareAppShell(target) === "changed") return "network-ready";
+  if (!policy || !target.__CF_HARD_REFRESH__) return "missing-updater";
+  const result = await policy.openVerifiedUpdate(target, target.__CF_HARD_REFRESH__);
+  if (result === "current" || result === "unknown") markPwaUpdateReady(target, false);
   return result;
 }

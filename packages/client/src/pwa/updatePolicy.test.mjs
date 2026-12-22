@@ -6,9 +6,9 @@ import {
   announcePwaUpdate,
   isPwaUpdateReady,
   markPwaUpdateReady,
-  preparePwaUpdateForRefresh,
   PWA_UPDATE_READY_EVENT,
 } from "./updatePolicy.ts";
+import { prepareWorker } from "./updateCheckPolicy.ts";
 import { setDangerousOperationActivity } from "./dangerousOperationGate.ts";
 
 class FakePwaWindow extends EventTarget {}
@@ -22,7 +22,7 @@ test("persists update-ready state even when the event fired before listeners mou
 });
 
 test("activates service worker only on explicit user path", async () => {
-  const fakeWindow = new FakePwaWindow();
+  const fakeWindow = shellWindow("/assets/index-newbuild.js");
   const calls = [];
   fakeWindow.__CF_SW_REGISTRATION__ = {
     update: async () => {
@@ -33,6 +33,7 @@ test("activates service worker only on explicit user path", async () => {
   };
   fakeWindow.__CF_HARD_REFRESH__ = () => {
     calls.push("refresh");
+    queueMicrotask(() => fakeWindow.dispatchEvent(new Event("pagehide")));
   };
 
   setDangerousOperationActivity("test", true, "uploading");
@@ -49,7 +50,7 @@ test("returns missing-updater when updater is unavailable", async () => {
   assert.equal(await activatePwaUpdate(fakeWindow), "missing-updater");
 });
 
-test("a stalled updater reports timeout without refreshing the stale client", async (t) => {
+test("worker preparation has a short deadline and never navigates on its own", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const fakeWindow = new FakePwaWindow();
   let refreshes = 0;
@@ -66,16 +67,17 @@ test("a stalled updater reports timeout without refreshing the stale client", as
     refreshes += 1;
   };
 
-  const result = activatePwaUpdate(fakeWindow);
+  const result = prepareWorker(fakeWindow);
   await started.promise;
-  t.mock.timers.tick(6_000);
+  t.mock.timers.tick(1_500);
   assert.equal(await result, "timed-out");
   assert.equal(refreshes, 0);
 });
 
 test("a delayed update check can finish, but a new transfer prevents worker activation", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  const target = new FakePwaWindow();
+  const target = shellWindow("/assets/index-newbuild.js");
+  target.__CF_HARD_REFRESH__ = () => assert.fail("active transfer");
   const update = Promise.withResolvers();
   const started = Promise.withResolvers();
   const registration = { update: () => { started.resolve(); return update.promise; }, waiting: null };
@@ -83,7 +85,7 @@ test("a delayed update check can finish, but a new transfer prevents worker acti
   target.__CF_SW_CONTAINER__ = new EventTarget();
   const result = activatePwaUpdate(target);
   await started.promise;
-  t.mock.timers.tick(2_000);
+  t.mock.timers.tick(1_000);
   registration.waiting = { postMessage: () => assert.fail("active transfer") };
   setDangerousOperationActivity("during-update", true, "uploading");
   try {
@@ -114,7 +116,7 @@ test("activates an already waiting worker without another network update check",
     waiting: waitingWorker,
   };
 
-  assert.equal(await preparePwaUpdateForRefresh(fakeWindow), "ready");
+  assert.equal(await prepareWorker(fakeWindow), "ready");
   assert.deepEqual(messages, [{ type: "SKIP_WAITING" }]);
   assert.equal(checks, 0);
 });
@@ -128,7 +130,7 @@ test("early mobile recovery finds the controlling registration before idle PWA s
   container.getRegistration = async () => ({
     update: async () => { checks++; }, installing: null, waiting: null,
   });
-  assert.equal(await preparePwaUpdateForRefresh(target), "ready");
+  assert.equal(await prepareWorker(target), "ready");
   assert.equal(checks, 1);
 });
 
@@ -146,7 +148,7 @@ test("an uncontrolled tab can finish a waiting update without clientsClaim", asy
   target.__CF_SW_REGISTRATION__ = {
     update: async () => {}, installing: null, waiting,
   };
-  assert.equal(await preparePwaUpdateForRefresh(target), "ready");
+  assert.equal(await prepareWorker(target), "ready");
 });
 
 function shellWindow(entry) {
@@ -177,27 +179,67 @@ test("a waiting worker only announces an update if the page is not already curre
   await announcePwaUpdate(changed);
   await announcePwaUpdate(changed);
   assert.equal(events, 1);
+  changed.fetch = current.fetch;
+  await announcePwaUpdate(changed);
+  assert.equal(isPwaUpdateReady(changed), false);
+  assert.equal(events, 2, "the existing menu must be notified when the new build is no longer available");
+});
+
+test("a stale ready flag is cleared on click without reloading the same build", async () => {
+  const target = shellWindow("/assets/index-oldbuild.js");
+  markPwaUpdateReady(target);
+  target.__CF_HARD_REFRESH__ = () => assert.fail("must not reload the same entry");
+  target.__CF_SW_REGISTRATION__ = { update: async () => {}, waiting: null };
+  assert.equal(await activatePwaUpdate(target), "current");
+  assert.equal(isPwaUpdateReady(target), false);
+});
+
+test("an explicit update still opens a verified newer app when the old registration cannot update", async () => {
+  const target = shellWindow("/assets/index-newbuild.js");
+  target.__CF_SW_REGISTRATION__ = { update: async () => { throw new Error("Registration unavailable"); } };
+  const opened = [];
+  target.__CF_HARD_REFRESH__ = build => {
+    opened.push(build);
+    queueMicrotask(() => target.dispatchEvent(new Event("pagehide")));
+  };
+  assert.equal(await activatePwaUpdate(target), "updated");
+  assert.deepEqual(opened, ["newbuild"]);
+});
+
+test("a phone that ignores the requested navigation reports a timeout, not success", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const target = shellWindow("/assets/index-newbuild.js");
+  const requested = Promise.withResolvers();
+  target.__CF_HARD_REFRESH__ = requested.resolve;
+  const result = activatePwaUpdate(target);
+  assert.equal(await requested.promise, "newbuild");
+  t.mock.timers.tick(8_000);
+  assert.equal(await result, "timed-out");
 });
 
 test("worker timeouts only allow a verified, distinct same-origin entry through the transfer gate", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   for (const [entry, busy, expected] of [
     ["/assets/index-newbuild.js", false, "updated"],
-    ["/assets/index-oldbuild.js", false, "timed-out"],
-    ["https://elsewhere.invalid/assets/index-newbuild.js", false, "timed-out"],
+    ["/assets/index-oldbuild.js", false, "current"],
+    ["https://elsewhere.invalid/assets/index-newbuild.js", false, "unknown"],
     ["/assets/index-newbuild.js", true, "blocked-transferring"],
   ]) {
     const target = shellWindow(entry);
     const notified = Promise.withResolvers();
     let refreshes = 0;
     target.__CF_SW_CONTAINER__ = new EventTarget();
-    target.__CF_SW_REGISTRATION__ = { waiting: { postMessage: notified.resolve } };
-    target.__CF_HARD_REFRESH__ = () => { refreshes++; };
+    const shouldPrepare = expected !== "current" && expected !== "unknown";
+    target.__CF_SW_REGISTRATION__ = { waiting: { postMessage: shouldPrepare ? notified.resolve : assert.fail } };
+    target.__CF_HARD_REFRESH__ = () => {
+      refreshes++;
+      queueMicrotask(() => target.dispatchEvent(new Event("pagehide")));
+    };
     const result = activatePwaUpdate(target);
-    await notified.promise;
+    if (shouldPrepare) await notified.promise;
     if (busy) setDangerousOperationActivity("auth", true, "verifying");
     try {
-      t.mock.timers.tick(6_000);
+      t.mock.timers.tick(1_500);
       assert.equal(await result, expected);
       assert.equal(refreshes, expected === "updated" ? 1 : 0);
     } finally {
@@ -249,7 +291,8 @@ test("authenticated update action contract: no fallback reload", () => {
   assert.match(source, /setDangerousOperationActivity\(/);
   assert.match(source, /disabled=\{transferring \|\| updatingApp\}/);
   assert.match(source, /传输完成后更新/);
-  assert.match(source, /result === "timed-out"[\s\S]*更新超时[\s\S]*return;[\s\S]*setUpdateReady\(false\)/);
+  assert.doesNotMatch(source, /pwa-update-banner/);
+  assert.match(source, /app-update-action[\s\S]*立即更新[\s\S]*检查更新/);
   assert.doesNotMatch(source, /handleRefreshToUpdate[\s\S]*window\.location\.reload/);
 });
 
@@ -258,7 +301,7 @@ test("logged-out install entry exposes the existing explicit update path", () =>
   assert.match(source, /isPwaUpdateReady\(window as PwaUpdateBrowserWindow\)/);
   assert.match(
     source,
-    /addEventListener\(PWA_UPDATE_READY_EVENT[\s\S]*isPwaUpdateReady\(window as PwaUpdateBrowserWindow\)[\s\S]*setUpdateReady\(true\)/,
+    /setUpdateReady\(isPwaUpdateReady\([\s\S]*addEventListener\(PWA_UPDATE_READY_EVENT[\s\S]*onUpdateReady\(\)/,
   );
   assert.match(source, /removeEventListener\(PWA_UPDATE_READY_EVENT/);
   assert.match(source, /activatePwaUpdate\(window as PwaUpdateBrowserWindow\)/);

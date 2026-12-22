@@ -50,7 +50,7 @@ test("folder cards keep the group, open target, and actions as separate keyboard
   assert.doesNotMatch(outerTag, /onClick|onKeyDown|tabIndex/);
   assert.ok(openStart > 0 && openEnd < renameStart && renameStart < deleteStart);
   assert.match(openButton, /type="button"/);
-  assert.match(openButton, /aria-label=\{getFolderOpenLabel\(name, count\)\}/);
+  assert.match(openButton, /aria-label=\{getFolderOpenLabel\(name, count, readOnly\)\}/);
   assert.match(openButton, /disabled=\{interactionDisabled\}/);
   assert.match(openButton, /onClick=\{onClick\}/);
   assert.doesNotMatch(openButton, /onKeyDown|onKeyUp/);

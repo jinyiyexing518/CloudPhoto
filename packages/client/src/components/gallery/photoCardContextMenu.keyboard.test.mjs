@@ -24,7 +24,7 @@ test("photo card exposes its context menu from keyboard and anchors zero-coordin
   assert.match(card, /event\.shiftKey && event\.key === "F10"/);
   assert.match(policySource, /clientX === 0 && clientY === 0/);
   assert.match(card, /getBoundingClientRect\(\)/);
-  assert.match(card, /if \(interactionDisabled \|\| selectionMode\) return;/);
+  assert.match(card, /const openContextMenu = [\s\S]*?if \(actionsBlocked\) return;/);
 });
 
 test("photo context menu positioning preserves pointer intent and bounds keyboard anchors", () => {
@@ -88,6 +88,6 @@ test("photo context menu owns focus, complete navigation, and connected-only res
 });
 
 test("selection and disabled states cannot expose disallowed context actions", () => {
-  assert.match(card, /ctxMenu && !interactionDisabled && !selectionMode/);
-  assert.match(card, /if \(interactionDisabled \|\| selectionMode\) return;/);
+  assert.match(card, /ctxMenu && !actionsBlocked/);
+  assert.match(card, /const actionsBlocked = selectionMode \|\| interactionDisabled \|\| readOnly;/);
 });

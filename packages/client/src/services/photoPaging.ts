@@ -1,3 +1,6 @@
+export const PHOTO_PAGE_SIZE = 24;
+export const PHOTO_CONTINUATION_SIZE = 100;
+
 export interface CursorPage<T> {
   items: T[];
   nextCursor: string | null;
@@ -8,17 +11,98 @@ export interface CursorPage<T> {
 }
 
 export interface PagedCollectionProgress<T> {
-  items: T[];
+  read: (limit: number) => T[];
+  forEach: (visit: (item: T) => void) => void;
   complete: boolean;
   loaded: number;
-  total: number;
+  total: number | null;
   revision: number;
+}
+
+// Keep one accumulator per fetch. A render copies only the requested window,
+// never exposing rows beyond the page that was validated when it was published.
+export function collectionProgress<T>(
+  items: T[], total: number | null, revision: number, complete: boolean,
+): PagedCollectionProgress<T> {
+  const loaded = items.length;
+  return {
+    read: limit => items.slice(0, Math.min(loaded, Math.max(0, limit))),
+    forEach: visit => {
+      for (let i = 0; i < loaded; i++) visit(items[i]);
+    },
+    complete, loaded, total, revision,
+  };
 }
 
 export class PhotoPaginationError extends Error {
   constructor(message: string) {
     super(message);
     this.name = "PhotoPaginationError";
+  }
+}
+
+// A server may ignore `limit` and send a single JSON array. Only stream those
+// arrays; a page envelope must be validated as a whole before publication.
+export async function readPhotoListing(
+  stream: ReadableStream<Uint8Array>,
+  accept: (batch: unknown[]) => void,
+): Promise<object | undefined> {
+  const reader = stream.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let depth = 0;
+  let quoted = false;
+  let escaped = false;
+  let started = false;
+  let envelope = false;
+  let finished = false;
+  let rows = 0;
+  let batchSize = PHOTO_PAGE_SIZE;
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      const text = decoder.decode(value, { stream: !done });
+      let start = 0;
+      for (let i = 0; !envelope && i < text.length; i++) {
+        const ch = text[i];
+        if (!started || finished) {
+          if (!started && ch === "{") {
+            envelope = true;
+            break;
+          }
+          if (!started && ch === "[") started = true;
+          else if (!/[ \t\r\n]/.test(ch)) throw new PhotoPaginationError("Invalid photo array");
+          start = i + 1;
+        } else if (quoted) {
+          if (escaped) escaped = false;
+          else if (ch === "\\") escaped = true;
+          else if (ch === '"') quoted = false;
+        } else if (ch === '"') quoted = true;
+        else if (ch === "{" || ch === "[") depth++;
+        else if (depth === 0 && (ch === "]" || ch === ",")) {
+          if (ch === "," && ++rows < batchSize) continue;
+          const batch: unknown[] = JSON.parse(`[${buffer}${text.slice(start, i)}]`);
+          if (batch.length === 0 && (batchSize !== PHOTO_PAGE_SIZE || ch !== "]")) {
+            throw new PhotoPaginationError("Missing photo array element");
+          }
+          if (batch.length) accept(batch);
+          finished = ch === "]";
+          buffer = "";
+          rows = 0;
+          batchSize = PHOTO_CONTINUATION_SIZE;
+          start = i + 1;
+        } else if (ch === "}" || ch === "]") depth--;
+      }
+      buffer += text.slice(start);
+      if (done) break;
+    }
+    if (envelope) return JSON.parse(buffer);
+    if (!finished) throw new PhotoPaginationError("Incomplete photo array");
+  } catch (error) {
+    void reader.cancel(error).catch(() => undefined);
+    throw error;
+  } finally {
+    reader.releaseLock();
   }
 }
 
@@ -42,8 +126,6 @@ export async function loadPagedCollection<T>(input: {
   keyOf: (item: T) => string;
   assertCurrent?: () => void;
   onProgress?: (progress: PagedCollectionProgress<T>) => void;
-  /** Limit intermediate preview copies; the completed page always carries the full collection. */
-  previewLimit?: number;
   maxPages?: number;
 }): Promise<T[]> {
   const items: T[] = [];
@@ -84,6 +166,9 @@ export async function loadPagedCollection<T>(input: {
       }
     }
 
+    if (items.length > page.total) {
+      throw new PhotoPaginationError("Photo pagination exceeded the declared total");
+    }
     if (page.done) {
       if (page.nextCursor !== null) {
         throw new PhotoPaginationError("Completed photo page must not return a cursor");
@@ -101,13 +186,7 @@ export async function loadPagedCollection<T>(input: {
       throw new PhotoPaginationError("Photo pagination cursor must advance");
     }
 
-    input.onProgress?.({
-      items: page.done ? items : items.slice(0, input.previewLimit),
-      complete: page.done,
-      loaded: items.length,
-      total: total!,
-      revision,
-    });
+    input.onProgress?.(collectionProgress(items, page.total, revision, page.done));
 
     if (page.done) return items;
     cursor = page.nextCursor;

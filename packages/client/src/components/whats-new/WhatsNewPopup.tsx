@@ -1,6 +1,7 @@
 ﻿import { useCallback, useState, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { fetchChangelogs, type ChangelogEntry } from "../../services/photoApi";
+import { readPreference, writePreference } from "../../services/workspacePreferences";
 import {
   clearModalTimers,
   focusElement,
@@ -18,6 +19,8 @@ function formatDate(dateStr: string): string {
 
 const IDLE_DELAY_MS = 5000;    // 5s 无操作后开始淡出
 const FADE_DURATION_MS = 4000; // 4s CSS 过渡时长
+const SEEN_KEY = "cf_whats_new_seen";
+let lastShownId: string | undefined;
 
 /** Infer type from title prefix when the type field is absent */
 function inferTypeFromTitle(title: string): "feature" | "fix" | "improvement" {
@@ -115,6 +118,9 @@ export default function WhatsNewPopup() {
     const requestId = ++changelogRequestIdRef.current;
     fetchChangelogs(7).then((data) => {
       if (!mountedRef.current || requestId !== changelogRequestIdRef.current) return;
+      // Both sources are newest-first before the display groups fixes separately.
+      const latestId = data[0]?.id;
+      if (!latestId || latestId === lastShownId || latestId === readPreference(SEEN_KEY)) return;
       // Normalize: map 'description'/'summary' → 'desc', infer type from title
       const normalized = data.map(normalize);
       // Sort: features/improvements first, then fixes; newest-first within each group
@@ -125,7 +131,11 @@ export default function WhatsNewPopup() {
         return b.date.localeCompare(a.date);
       });
       setEntries(normalized);
-      if (normalized.length > 0 && !hasActiveModalLayer()) setVisible(true);
+      if (normalized.length > 0 && !hasActiveModalLayer() && !document.querySelector('[role="menu"]')) {
+        lastShownId = latestId;
+        writePreference(SEEN_KEY, latestId);
+        setVisible(true);
+      }
     });
     return () => {
       mountedRef.current = false;

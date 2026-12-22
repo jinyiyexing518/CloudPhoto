@@ -106,7 +106,7 @@ const photoPaging = await importTypeScript("packages/client/src/services/photoPa
     keyOf: (item) => item.name,
     assertCurrent: () => events.push("current"),
     onProgress: (progress) => events.push(
-      `progress:${progress.items.length}:${progress.complete}`,
+      `progress:${progress.loaded}:${progress.complete}`,
     ),
   });
 
@@ -130,7 +130,6 @@ const photoPaging = await importTypeScript("packages/client/src/services/photoPa
 {
   const progress = [];
   const result = await photoPaging.loadPagedCollection({
-    previewLimit: 2,
     fetchPage: async cursor => {
       const start = Number(cursor);
       const done = start === 4;
@@ -140,11 +139,38 @@ const photoPaging = await importTypeScript("packages/client/src/services/photoPa
       };
     },
     keyOf: item => String(item),
-    onProgress: page => progress.push([page.loaded, page.items]),
+    onProgress: page => progress.push(page),
   });
-  assert.deepEqual(progress, [[2, [0, 1]], [4, [0, 1]], [6, result]],
-    "intermediate paints must not copy the entire growing library");
+  assert.deepEqual(progress.map(page => page.read(3)), [[0, 1], [0, 1, 2], [0, 1, 2]],
+    "a growing preview exposes only requested, already received rows");
+  assert.deepEqual(progress[1].read(6), [0, 1, 2, 3], "a delayed reader cannot see later pages");
+  const folderRows = [];
+  progress[0].forEach(row => folderRows.push(row));
+  assert.deepEqual(folderRows, [0, 1], "folder counts must use the same snapshot as the grid");
   assert.deepEqual(result, [0, 1, 2, 3, 4, 5]);
+}
+
+{
+  const rows = Array.from({ length: 127 }, (_, index) => ({
+    name: `照片${index} ],[`, subject: '引号 "}, {\\', tags: ["a,b", { a: 1 }],
+  }));
+  const bytes = new TextEncoder().encode(JSON.stringify(rows));
+  const batches = [];
+  await photoPaging.readPhotoListing(new ReadableStream({
+    start(controller) {
+      for (let i = 0; i < bytes.length; i += 17) controller.enqueue(bytes.slice(i, i + 17));
+      controller.close();
+    },
+  }), batch => batches.push(batch));
+  assert.deepEqual(batches.map(batch => batch.length), [24, 100, 3]);
+  assert.deepEqual(batches.flat(), rows);
+  const page = { items: rows.slice(0, 24), nextCursor: "next", done: false, total: 127, revision: 3 };
+  assert.deepEqual(await photoPaging.readPhotoListing(
+    new Response(` \r\n${JSON.stringify(page)}`).body, () => assert.fail("unvalidated page published"),
+  ), page);
+  for (const invalid of ['[{"name":"truncated"}', '[1,]', '[]{}', '{"items":[]', `[${"{},".repeat(24)}]`]) {
+    await assert.rejects(photoPaging.readPhotoListing(new Response(invalid).body, () => {}));
+  }
 }
 
 {

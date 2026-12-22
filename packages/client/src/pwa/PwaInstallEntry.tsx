@@ -1,5 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { useToast } from "../contexts/ToastContext";
+import { consumeUpdateResult } from "./deploymentRecovery";
 import { getPwaInstallController, getPwaInstallGuidance } from "./installPrompt";
 import {
   activatePwaUpdate,
@@ -18,21 +19,37 @@ export default function PwaInstallEntry() {
   );
   const [updating, setUpdating] = useState(false);
   const [updateError, setUpdateError] = useState("");
+  const [notice, setNotice] = useState("");
   const isInstalled = pwaInstall.mode === "installed";
 
   useEffect(() => {
-    const onUpdateReady = () => setUpdateReady(true);
+    if (!notice) return;
+    const timer = window.setTimeout(() => setNotice(""), 4_000);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
+
+  useEffect(() => {
+    const onUpdateReady = () => setUpdateReady(isPwaUpdateReady(window as PwaUpdateBrowserWindow));
     window.addEventListener(PWA_UPDATE_READY_EVENT, onUpdateReady);
-    if (isPwaUpdateReady(window as PwaUpdateBrowserWindow)) setUpdateReady(true);
+    onUpdateReady();
+    const landed = consumeUpdateResult();
+    if (landed) setNotice("已更新到最新版本");
+    if (landed === false) setUpdateError("版本切换未完成，请稍后重试");
     return () => window.removeEventListener(PWA_UPDATE_READY_EVENT, onUpdateReady);
   }, []);
 
   const handleUpdateApp = async () => {
+    if (updating) return;
     setUpdating(true);
     setUpdateError("");
+    setNotice("");
     try {
       const result = await activatePwaUpdate(window as PwaUpdateBrowserWindow);
-      if (result === "missing-updater") {
+      if (result === "current") {
+        setNotice("已是最新版本");
+      } else if (result === "unknown") {
+        setUpdateError("未能确认版本，可继续登录");
+      } else if (result === "missing-updater") {
         const message = "更新服务暂不可用，可继续登录";
         setUpdateError(message);
         showToast(message, "error");
@@ -77,6 +94,7 @@ export default function PwaInstallEntry() {
           type="button"
           className="auth-install-button"
           disabled={updating}
+          aria-busy={updating}
           aria-label="立即更新应用"
           onClick={() => void handleUpdateApp()}
         >
@@ -92,6 +110,7 @@ export default function PwaInstallEntry() {
         {isInstalled ? "✓ 已安装到设备" : "📲 安装应用"}
       </button>
       {updateError && <div className="auth-error" role="alert">{updateError}</div>}
+      {notice && <div role="status" className="auth-install-guide">{notice}</div>}
       {installGuide && !isInstalled && (
         <div className="auth-install-guide" role="note">
           <strong>安装步骤</strong>

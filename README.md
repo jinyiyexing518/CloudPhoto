@@ -72,7 +72,11 @@ Nginx 反向代理  ← Let's Encrypt SSL · 自动续签
 
 照片列表使用按 `userId + role + groupId` 隔离的一小时 SWR 缓存：冷启动只发起一次列表请求；刷新页面时可先绘制最近的非空列表，再后台刷新，刷新失败仍显示错误提示。内存和 Cache Storage 各最多保留 24 个列表，过期项会清除。PWA 仅缓存可验证的 `200 GET` 媒体响应，Range/HEAD 和跨域 opaque 响应绕过缓存；媒体缓存保留 SAS 查询作为授权边界并限制为一小时，避免注销竞态中的迟到写入被其他账号复用。重要片段的离线浏览统计和诊断按 `userId + role + groupId` 派生本地键，浏览器内的近期公开分享链接按 `userId + role` 派生本地键；所有私有本地 JSON 都执行结构、大小和条目上限校验。注销、401、无效会话恢复、角色变化或账号切换会在认证 UI 更新前同步失效内存并删除照片列表、私有媒体、重要片段数据和近期分享链接；同时定向清除 Workbox expiration 数据库中仅属于私有照片缓存的元数据，并在活动写入结束后重复执行以阻止迟到记录复活。登录入口只保留轻量生命周期 shell；私有清理调用先 await 预缓存但不由 HTML preload 的最小 Cache Storage/fence reset chunk，再从该边界按需加载并 await 独立的 Workbox IndexedDB 扫描与删除实现。IDB purge chunk 不进入登录入口静态依赖或 service worker precache，且清理只通过 `cacheName` 索引游标删除，不读取 URL、SAS、照片名或包含 URL 的主键。私有媒体 Workbox 请求在开始时捕获清理 generation；SW 启动默认禁止私有写入，认证 owner 完成准备后才通过受确认的 fence 恢复，cleanup 则在删除前再次禁止写入。列表单独失效不会重开媒体 fence；Cache Storage、IDB、chunk 或 fence 任一失败都不会采用新 owner，并保留重试状态。应用壳/precache、`app-code-v1` 的 Cache Storage 与 expiration 元数据以及 service worker 注册均保持不变；数据库或对象仓库不存在时也不会创建、升级或整库删除。
 
-个人和群组照片列表使用服务端目录游标分页：每页默认 24 张、最多 100 张，游标绑定授权 scope、目录 revision、不可变 snapshot 和最后一个稳定排序键。每次重建只写自己的 snapshot，Cosmos summary 通过 ETag 原子切换 active snapshot；同一 Blob 容器内按 scope 哈希保存的强一致 ETag fence 先后包围每次媒体 mutation、目录扫描和发布，跨 Functions 实例的分页读也必须在 Cosmos 查询前后看到同一 ready fence，且其 snapshot/revision 与 summary 完全一致。被取代或失败的重建不能覆盖当前目录行；每次兼容读取、成功发布及每个 revision 的后续首 page 会在同一 ready fence 下有界续清非 active snapshot，失败后由后续请求继续。目录就绪后，分页请求只查询同一 Cosmos partition 的 active snapshot，并仅为本页生成 SAS，不再扫描 Blob prefix、逐项读取属性或先签发整个图库。冷启动会立即显示最多 24 张仅含 thumbnail/preview 的只读预览和精确加载进度；完整数组到达前，筛选、周报、侧边栏统计、文件夹、重要片段、地图、胶囊与故事保持明确加载态。已有完整 SWR 缓存时继续显示旧完整图库，直到新完整结果原子替换；partial page 永不写入内存或持久化列表缓存。首次上线必须先发布 `writers-only` Backend，使所有媒体写入参与 fence 且分页请求继续回退完整数组；等待旧实例超过恢复窗口并核对健康后，再以独立提交切换到 `enabled`。首次访问尚未建立目录的 scope 才会兼容性执行一次完整列表并原子建目录；旧 Backend 返回数组时，新客户端也把它作为完整单页处理。
+个人和群组照片列表使用服务端目录游标分页：每页默认 24 张、最多 100 张，游标绑定授权 scope、目录 revision、不可变 snapshot 和最后一个稳定排序键。每次重建只写自己的 snapshot，Cosmos summary 通过 ETag 原子切换 active snapshot；同一 Blob 容器内按 scope 哈希保存的强一致 ETag fence 先后包围每次媒体 mutation、目录扫描和发布，跨 Functions 实例的分页读也必须在 Cosmos 查询前后看到同一 ready fence，且其 snapshot/revision 与 summary 完全一致。被取代或失败的重建不能覆盖当前目录行；每次兼容读取、成功发布及每个 revision 的后续首 page 会在同一 ready fence 下有界续清非 active snapshot，失败后由后续请求继续。目录就绪后，分页请求只查询同一 Cosmos partition 的 active snapshot，并仅为本页生成 SAS，不再扫描 Blob prefix、逐项读取属性或先签发整个图库。
+
+冷启动先展示最多 24 张真实照片卡片。时间线和文件夹都能边加载边浏览，已打开的照片不随下一批数据到达而关闭。旧接口或管理员跨分区返回的 JSON 数组也会按批解析，不提前声称总数。筛选、周报、侧边栏统计、重要片段、地图、胶囊、故事与编辑等待完整列表。已有完整 SWR 缓存时保留原图库，直到新完整结果原子替换；partial page 永不写入内存或持久化列表缓存。
+
+首次上线必须先发布 `writers-only` Backend，使所有媒体写入参与 fence 且分页请求继续回退完整数组；等待旧实例超过恢复窗口并核对健康后，再以独立提交切换到 `enabled`。首次访问尚未建立目录的 scope 才会兼容性执行一次完整列表并原子建目录。
 
 旧版全局 `cloudphoto_moments_*_v1` 和 `cf_recent_share_links` 数据没有可信账号归属，首次会话准备或退出页刷新时会直接删除而不会自动迁移给当前账号；只留下不含照片名、账号、诊断正文或公开分享 token 的清理标记。所有延迟写入都携带授权 owner + generation，分享请求在联网前固定 generation，退出或切号后返回的旧响应无法重建旧全局键或已失效范围的数据。私有键清理通过标准 `Storage.length` / `Storage.key()` 快照枚举，不依赖浏览器是否把存储键暴露为可枚举对象属性。云端托管分享仍由服务端管理；网格大小、FAB 位置、安装提示和按工作区限定的文件夹路径不属于这次私有数据清理范围。
 
@@ -233,7 +237,7 @@ SWA 与 Nginx 模板统一使用 `Strict-Transport-Security: max-age=31536000; i
 - **时光胶囊有界且隔离的记忆选择** — 新建胶囊首批只挂载 18 个记忆项；滚动到底或用键盘遍历到当前批次末项时每次追加 12 项。同一空间内切换来源或重开创建器会重置窗口但保留完整选择 Set，切换空间会挂载该空间的新选择状态；视频只显示静态派生封面，音频只显示零网络本地占位。本地胶囊按用户与空间分区，旧数据只迁入个人空间；读写失败会显式提示，损坏、越界或含 SAS URL 的记录会被安全丢弃
 - **自动故事语义进度轴** — 自动故事只纳入图片和已有安全派生封面的视频，音频及无封面视频不进入预览、计数或播放器；任意媒体数量都只渲染一个原生 range scrubber，支持方向键、Home/End、点击与拖动跳转并同步自动播放、前后切换和计数；关闭、卸载或快速连续导航会清理 200ms 过渡任务
 - **批量与文件夹操作焦点边界** — 时间线/文件夹批量删除、文件夹分享与快速移动统一使用共享 dialog boundary，具备命名/描述、合理初焦、动态 Tab 循环、Escape 和 connected-only 焦点恢复；分享或移动 mutation 期间禁止提前关闭
-- **PWA 快速更新模式** — 网页与已安装 App 共用自动更新 Service Worker；首装只预缓存应用壳，功能 chunk 首次使用后缓存；检测到新版本后仅提示并持久化 `update-ready` 状态，必须由用户点击触发更新
+- **PWA 更新** — 已登录时通过头像菜单“检查更新 / 立即更新”，不显示常驻横幅。普通页与兼容版都比对实际入口，同版不重载；新版本须用户明确点按，切换时显示进度，进入目标版本才提示成功
 - **PWA 更新传输守卫** — 上传/下载/批量删除/回收站 mutation/语音备注录制或上传/批量 mutation/历史维护任务进行中时，更新按钮禁用并提示任务完成后更新；同一守卫阻止切 Tab、切群组和关闭页面
 - **登录首屏分包** — 未认证访客只加载鉴权壳；工作区、图库与注册表单按用户意图加载，入口 JS 从 179.82 kB 降至 26.58 kB（约 -85%），首屏 CSS 从 128.56 kB 降至 9.38 kB
 - **注册加载失败隔离** — 注册表单加载失败只影响注册面板，登录表单和已输入内容仍可用
@@ -725,7 +729,7 @@ Production Health 只把 Azure upload step 与紧随其后的 exact-SHA receipt 
 - Service Worker 注册完成后不再重复发起首次 `registration.update()`；standalone/browser 周期从 30 秒/5 分钟降至 5/15 分钟，周期请求约从 120/12 次每小时降至 12/4 次，并受 60 秒前台间隔、可见性、在线状态和 in-flight 去重保护
 - 新建群组与群组设置从认证工作区初始包拆为 hover/focus 预热的独立 lazy chunk；loading 与跨部署失败态可关闭、按 Esc 或遮罩退出，加载失败可打开兼容版。`AuthenticatedApp` 构建输出从 167.61 kB / gzip 54.65 kB 降至 161.05 kB / gzip 52.95 kB
 - 私有本地数据统一由授权 owner/generation 生命周期管理：照片列表、媒体、重要片段统计、诊断和近期公开分享链接在注销/401/切号/角色变化时清理，旧版无归属 moments/share-link 键 fail-closed 删除；应用壳和 `app-code-v1`、界面偏好以及已带 workspace context 的文件夹路径不清理
-- 已认证刷新会先完成账号绑定的上次群组选择恢复，再读取对应授权范围的完整照片缓存并启动服务端目录分页；同一工作区 5 分钟内返回或 focus 不重复拉取页面序列，进行中的请求也不会被 focus 重启。服务端只有在查询前后 Blob ETag fence 未变化且其 ready snapshot/revision 与 Cosmos summary 一致时才返回页面；长媒体 mutation 在每次 Blob 写前续租 token，长目录扫描同时续租 Cosmos/Blob rebuild owner，失去 lease 或遇到 pending server-side copy 就停止而不发布。冷启动首 page 仅渲染最多 24 张 thumbnail/preview 只读预览；完整计数、筛选、文件夹、MemoryMap、统计、故事与 mutation UI 必须等 exact-total 完成，partial page 不写任何列表 cache。时间线和文件夹网格仍只允许 `_th_`/preview derivative，旧缓存缺少衍生图时显示本地占位，不得隐式请求原图；原图仅由显式查看器或下载操作触发。
+- 已认证刷新会先完成账号绑定的上次群组选择恢复，再读取对应授权范围的完整照片缓存并启动服务端目录分页；同一工作区 5 分钟内返回或 focus 不重复拉取页面序列，进行中的请求也不会被 focus 重启。服务端只有在查询前后 Blob ETag fence 未变化且其 ready snapshot/revision 与 Cosmos summary 一致时才返回页面；长媒体 mutation 在每次 Blob 写前续租 token，长目录扫描同时续租 Cosmos/Blob rebuild owner，失去 lease 或遇到 pending server-side copy 就停止而不发布。时间线和文件夹按已到达的批次开放只读浏览；完整计数、筛选、MemoryMap、统计、故事与 mutation UI 必须等 exact-total 完成，partial page 不写任何列表 cache。时间线和文件夹网格仍只允许 `_th_`/preview derivative，旧缓存缺少衍生图时显示本地占位，不得隐式请求原图；原图仅由显式查看器或下载操作触发。
 
 ---
 

@@ -33,7 +33,8 @@ interface RecoveryTarget extends EventTarget {
   navigator?: Navigator;
   sessionStorage?: RecoveryStorage;
   history?: History;
-  __CF_HARD_REFRESH__?: () => void;
+  document?: Document;
+  __CF_HARD_REFRESH__?: (build: string) => void;
 }
 
 type RecoveryStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
@@ -233,11 +234,25 @@ export function createDeploymentRecoveryCoordinator(options: CoordinatorOptions)
 let navigationIntentProvider: (() => RecoveryNavigationIntent | null) | null = null;
 let installedCoordinator: ReturnType<typeof createDeploymentRecoveryCoordinator> | null = null;
 
-function hardRefreshLocation(target: RecoveryTarget): void {
+function hardRefreshLocation(target: RecoveryTarget, build: string): void {
   if (!target.location) return;
   const url = new URL(target.location.href);
   url.searchParams.set(RECOVERY_QUERY_KEY, `${Date.now()}`);
+  url.searchParams.set("__cf_update", build);
   target.location.replace(url.toString());
+}
+
+let updateLanded: boolean | undefined;
+
+export function currentAppEntry(doc?: Document) {
+  return doc?.querySelector('script[type="module"][src]')?.getAttribute("src")
+    ?? doc?.querySelector<HTMLMetaElement>('meta[name="cloudphoto-build"]')?.content;
+}
+
+export function consumeUpdateResult(): boolean | undefined {
+  const result = updateLanded;
+  updateLanded = undefined;
+  return result;
 }
 
 function clearRecoveryQuery(target: RecoveryTarget): void {
@@ -245,6 +260,11 @@ function clearRecoveryQuery(target: RecoveryTarget): void {
   const url = new URL(target.location.href);
   if (!url.searchParams.has(RECOVERY_QUERY_KEY)) return;
   url.searchParams.delete(RECOVERY_QUERY_KEY);
+  const expected = url.searchParams.get("__cf_update");
+  if (expected) {
+    url.searchParams.delete("__cf_update");
+    updateLanded = currentAppEntry(target.document) === `/assets/index-${expected}.js`;
+  }
   try {
     target.history.replaceState(target.history.state, "", url.toString());
   } catch {
@@ -264,7 +284,7 @@ function recoveryStorage(target: RecoveryTarget): RecoveryStorage | null {
 export function installDeploymentRecovery(target: RecoveryTarget = window): void {
   if (installedCoordinator) return;
   clearRecoveryQuery(target);
-  target.__CF_HARD_REFRESH__ = () => hardRefreshLocation(target);
+  target.__CF_HARD_REFRESH__ = build => hardRefreshLocation(target, build);
   const storage = recoveryStorage(target);
   installedCoordinator = createDeploymentRecoveryCoordinator({
     target,

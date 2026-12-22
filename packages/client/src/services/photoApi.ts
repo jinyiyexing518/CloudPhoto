@@ -42,7 +42,11 @@ import {
   privatePhotoListCacheKey,
 } from "./photoLoadingPolicy";
 import {
+  collectionProgress,
   loadPagedCollection,
+  PHOTO_CONTINUATION_SIZE,
+  PHOTO_PAGE_SIZE,
+  readPhotoListing,
   type CursorPage,
   type PagedCollectionProgress,
 } from "./photoPaging";
@@ -352,21 +356,16 @@ export async function getPersistedPhotos(
 }
 
 // ── Photo list ────────────────────────────────────────────────────────────
+export type PhotoListProgress = PagedCollectionProgress<Photo>;
+
 interface ListPhotosOptions {
   cacheScope?: string;
   signal?: AbortSignal;
   isCurrent?: () => boolean;
-  onPage?: (progress: {
-    photos: Photo[];
-    complete: boolean;
-    loaded: number;
-    total: number;
-    revision: number;
-  }) => void;
+  onPage?: (progress: PhotoListProgress) => void;
 }
 
-export const PHOTO_PAGE_SIZE = 24;
-const PHOTO_CONTINUATION_SIZE = 100;
+export { PHOTO_PAGE_SIZE };
 
 class PhotoCatalogFallbackError extends Error {
   constructor() {
@@ -436,25 +435,34 @@ export async function listPhotos(groupId = "", options: ListPhotosOptions = {}):
     }
   };
   const preparePhotos = (rawPhotos: Photo[]) => {
-    if (!previous) return rawPhotos.map(proxyPhoto);
-    previousByName ??= new Map(previous.value.map(photo => [photo.name, photo]));
-    return rawPhotos.map(photo => reuseFreshMediaUrls(proxyPhoto(photo), previousByName?.get(photo.name)));
-  };
-  const publishProgress = (progress: PagedCollectionProgress<Photo>) => {
     if (!routeProbeStarted) {
-      const sample = progress.items.find((photo) => photo.thumbnailUrl || photo.previewUrl);
+      const sample = rawPhotos.find((photo) => photo.thumbnailUrl || photo.previewUrl);
       if (sample) {
         routeProbeStarted = true;
         void selectFastestMediaRoute(sample.thumbnailUrl ?? sample.previewUrl);
       }
     }
-    options.onPage?.({
-      photos: progress.items,
-      complete: progress.complete,
-      loaded: progress.loaded,
-      total: progress.total,
-      revision: progress.revision,
-    });
+    if (!previous) return rawPhotos.map(proxyPhoto);
+    previousByName ??= new Map(previous.value.map(photo => [photo.name, photo]));
+    return rawPhotos.map(photo => reuseFreshMediaUrls(proxyPhoto(photo), previousByName?.get(photo.name)));
+  };
+  const publishProgress = (progress: PhotoListProgress) => {
+    if (!previous && !progress.complete) options.onPage?.(progress);
+  };
+  const readListing = async (response: Response, first: boolean): Promise<unknown> => {
+    if (first && !previous && options.onPage && response.body && typeof TextDecoder !== "undefined") {
+      const photos: Photo[] = [];
+      const page = await readPhotoListing(response.body, (batch) => {
+        assertCurrent();
+        photos.push(...preparePhotos(parsePhotoListPayload(batch)));
+        publishProgress(collectionProgress(photos, null, 0, false));
+      });
+      assertCurrent();
+      return page ?? photos;
+    }
+    const payload: unknown = await response.json();
+    assertCurrent();
+    return Array.isArray(payload) ? preparePhotos(parsePhotoListPayload(payload)) : payload;
   };
   const fetchLegacyList = async (): Promise<Photo[]> => {
     version = undefined;
@@ -473,16 +481,7 @@ export async function listPhotos(groupId = "", options: ListPhotosOptions = {}):
       }
       throw new Error("Failed to fetch photos");
     }
-    const photos = preparePhotos(parsePhotoListPayload(await response.json() as unknown));
-    assertCurrent();
-    publishProgress({
-      items: photos,
-      complete: true,
-      loaded: photos.length,
-      total: photos.length,
-      revision: 0,
-    });
-    return photos;
+    return parsePhotoListPayload(await readListing(response, true));
   };
   const requestPage = async (cursor: string | null, tag?: string): Promise<unknown> => {
     assertCurrent();
@@ -501,9 +500,7 @@ export async function listPhotos(groupId = "", options: ListPhotosOptions = {}):
       }
       throw new Error("Failed to fetch photos");
     }
-    const payload: unknown = await response.json();
-    assertCurrent();
-    return payload;
+    return readListing(response, cursor === null);
   };
   const fetchPagedList = async (): Promise<Photo[]> => {
     for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -522,10 +519,6 @@ export async function listPhotos(groupId = "", options: ListPhotosOptions = {}):
           }
           // If the cache aged out while waiting, retry once without a validator.
           if (Date.now() >= reuseUntil || readMemoryPhotoListCache<Photo>(key) !== previous) continue;
-          publishProgress({
-            items: previous.value, complete: true, loaded: first.total, total: first.total,
-            revision: first.revision,
-          });
           return previous.value;
         }
         return await loadPagedCollection({
@@ -533,7 +526,7 @@ export async function listPhotos(groupId = "", options: ListPhotosOptions = {}):
             const payload = cursor === null ? first : await requestPage(cursor);
             if (Array.isArray(payload)) {
               version = undefined;
-              const items = preparePhotos(parsePhotoListPayload(payload));
+              const items = parsePhotoListPayload(payload);
               return {
                 items,
                 nextCursor: null,
@@ -553,7 +546,6 @@ export async function listPhotos(groupId = "", options: ListPhotosOptions = {}):
           },
           keyOf: (photo) => photo.name,
           assertCurrent,
-          previewLimit: PHOTO_PAGE_SIZE,
           onProgress: publishProgress,
         });
       } catch (error) {

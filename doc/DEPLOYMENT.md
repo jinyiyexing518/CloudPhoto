@@ -182,7 +182,8 @@ https://cloudphoto-api.azurewebsites.net/api
 
 ### 照片目录分页
 
-- 前端首批 24、续页 100。只有完整缓存才会在首批携带 `ifCatalogTag`；命中仍执行身份与成员校验、Blob fence 前后校验和 Cosmos summary 比对，跳过照片行读取和 SAS 签发，返回 `200`、`Cache-Control: no-store` 的 `unchanged` 确认。新旧前后端可独立发布：旧端无标记时按常规页或数组处理。
+- 前端首批 24、续页 100。时间线和文件夹在首批到达后开放只读浏览，统计、筛选、编辑和缓存等到完整校验通过。忽略 `limit` 的旧端和 `photo-catalog-not-ready` 回退返回的 JSON 数组也按批解析；仅在收到完整可解析的响应后才写列表缓存。原有完整缓存留在屏幕上，不用新到的半页替换。
+- 只有完整缓存才会在首批携带 `ifCatalogTag`；命中仍执行身份与成员校验、Blob fence 前后校验和 Cosmos summary 比对，跳过照片行读取和 SAS 签发，返回 `200`、`Cache-Control: no-store` 的 `unchanged` 确认。新旧前后端可独立发布。
 - 无需新增 Azure 资源或环境变量。照片行、summary 和 mutation journal 复用现有 `Cosmos__Database` 下的 `photoLocations` 容器及 `/scope` partition key，并以 `photo-catalog`、`photo-catalog-summary`、`photo-catalog-mutation` 三种 `docType` 与位置索引隔离；跨实例权威 fence 复用现有媒体 Blob 容器，在内部 `_photo-catalog-fence/{sha256(scope)}.json` 路径按 ETag 条件读写，不能公开签名或纳入普通照片列表。Cosmos 容器需继续索引 `docType`、`snapshotId` 和 `sortKey`；不要为上线清空或重建容器。
 - 首次发布必须分两阶段。第一阶段保持 `PHOTO_CATALOG_ROLLOUT_PHASE="writers-only"`：部署全部 fence-aware mutation writer，但 `limit/cursor` 返回 `photo-catalog-not-ready`，legacy 请求只扫描 Blob、不读取或建立 catalog；新客户端会自动回退完整数组。确认该 Backend exact SHA 健康后等待至少 10 分钟（mutation 恢复窗口），再以只修改 rollout phase 及对应契约的独立提交切换到 `enabled`。禁止在一个 deployment 中同时引入 writer fence 和 catalog publication；回滚必须先回到 `writers-only`，不能直接恢复会绕过 fence 的旧 writer。
 - 每个 personal/group scope 的第一次兼容请求可能执行一次完整 Blob 扫描并原子 materialize 目录；每次 rebuild 将行写入唯一不可变 `snapshotId`，Cosmos summary 通过 ETag 原子切换 `activeSnapshotId`。之后 `limit` 请求只读同一 Cosmos partition 的 active snapshot，并仅为当前页签发 SAS。每次分页和 legacy 完整读取都必须先读 Blob ready fence、核对其 `snapshotId/revision` 与 summary 完全一致，并在 Cosmos 行查询后确认同一 fence ETag 未变；普通 Cosmos Session consistency 不能替代这两个检查。兼容读取、成功发布和每个 revision 的首 page 在同一 ready fence 下每次最多清理 250 条非 active catalog 行；只有返回不足 250 条时才在进程内记住该 revision 已清空，清理失败或正好达到上限则由后续首 page 继续。开始于查询期间的 mutation/rebuild 必须在删除前阻断清理。管理员无 `groupId` 的跨 personal-partition 视图暂时保留完整数组路径。
@@ -211,7 +212,9 @@ Service Worker 的 `index.html` 预缓存必须使用构建产物字节计算的
 
 普通 `/` 和 `/index.html` 导航先重验证首页，4 秒超时、非 200、非 HTML 或缺少有效入口脚本才使用已校验的 `index.html?__cf_offline=1` 预缓存。独立键避免 Workbox 默认目录匹配先返回旧首页；`__cf_reload` 的显式更新不走回退。`app-code-v1` 读写核对 HTTP 200 与 JS/CSS 类型，错误的 HTML 或 5xx 只重取对应资源一次。工作区样式预载仍失败时，从同一构建按需加载样式文本再重新导入工作区；正常首页不预载或预缓存修复代码。登录或注册提交以及传输期间禁止激活或刷新；已有 waiting worker 不重复检查更新。无控制器的标签等待 worker 激活，已有控制器的标签等待 `controllerchange`。用 `yarn test:photo-cover-browser` 验证手机登录和错误缓存修复；该命令会重建本地 fixture，发布构建必须在其后单独生成。
 
-若线上版本正确但旧页面仍停在 `waiting`，先区分部署版本、当前页面脚本与等待中的 worker。仅更新事件及切换超时会发起限时 3 秒的同源 `no-store` 入口比对，不给正常登录增加探测。只有确认响应是 200 HTML 且含不同的合法同源哈希入口才提示更新。代码加载失败与更新激活分开；工作区已经挂载、断网重连或任务结束均不触发自动导航。
+等待中的 worker 不代表当前页面过期。更新事件、头像菜单“检查更新”和“立即更新”才会触发限时 3 秒的同源 `no-store` 入口比对，不给正常登录增加探测。普通页读取模块入口，兼容版读取同次构建的 `cloudphoto-build` 元数据。同版本不刷新，不在顶部反复提醒。仅当响应是无重定向的 200 HTML 且包含不同的合法哈希入口、用户明确更新、网络在线并且没有受保护操作时才允许导航。
+
+worker 每次等待上限 1.5 秒，卡住或不可用时仍可用已核实的入口。导航携带 `__cf_reload` 和预期入口标识 `__cf_update`，离开页面前保持忙碌；8 秒未离开则提示超时。目标页移除参数、核对实际入口，仅匹配时提示更新完成。代码加载失败、断网重连和任务结束均不触发自动导航。
 
 生产构建同时生成 `online.html`，使用相同 React 入口、构建时间与 API 配置，内联 ES2019 脚本和样式，普通分包入口以 ES2020 为目标。兼容版不注册 worker，也不进入预缓存或历史 JS/CSS 清单。SWA 必须返回 `no-store`，SWA 与 Workbox 均排除对 `/online.html` 的 SPA 回退；链接附带 `?__cf_reload=1` 以兼容仅识别该参数的旧 worker。发布后分别检查主域、`www` 与 SWA 直连响应含 `<meta name="cloudphoto-entry" content="online">`，而非仅看 HTTP 200。最旧的 worker 若拦截了所有导航，可从未使用过的直连域打开。
 

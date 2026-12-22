@@ -80,7 +80,7 @@ test("shared photo cards expose one native open or select target without nested 
 test("selection keeps single-photo actions visible but disabled and stops GIF playback", () => {
   assert.match(
     card,
-    /const actionsBlocked = selectionMode \|\| interactionDisabled;[\s\S]*const toggleGifPause[\s\S]*e\.stopPropagation\(\);[\s\S]*if \(actionsBlocked\) return;/,
+    /const actionsBlocked = selectionMode \|\| interactionDisabled \|\| readOnly;[\s\S]*const toggleGifPause[\s\S]*e\.stopPropagation\(\);[\s\S]*if \(actionsBlocked\) return;/,
   );
   const controls = card.slice(card.indexOf('className="photo-card-controls"'), card.indexOf("{showConfirm &&"));
   assert.doesNotMatch(controls, /aria-hidden=\{actionsBlocked/);

@@ -185,7 +185,7 @@ test("folder teardown closes the drawer and shared cleanup restores only connect
   const { restoreFocus } = await modalFocus;
   assert.match(appSource, /if \(tab === "folder"\) closeWorkspaceSidebar\(\)/);
   assert.match(appSource, /if \(!sidebarOpen \|\| activeTab === "folder"\) return/);
-  assert.match(appSource, /if \(activeTabRef\.current === "folder"\) return/);
+  assert.match(appSource, /if \(activeTabRef\.current === "folder" \|\| !photoListComplete\) return/);
 
   const connected = new FakeElement();
   const disconnected = new FakeElement({ connected: false });

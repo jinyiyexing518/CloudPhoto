@@ -8,6 +8,6 @@ export function getFolderGroupLabel(name: string): string {
   return `文件夹 ${getFolderDisplayName(name)}`;
 }
 
-export function getFolderOpenLabel(name: string, count: number): string {
-  return `打开文件夹 ${getFolderDisplayName(name)}，${count} 张照片`;
+export function getFolderOpenLabel(name: string, count: number, loading = false): string {
+  return `打开文件夹 ${getFolderDisplayName(name)}，${loading ? "已加载 " : ""}${count} 张照片`;
 }

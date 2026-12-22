@@ -112,8 +112,7 @@ requireText(
 requireText(app, "const PhotoGallery = lazy(loadPhotoGallery);", "lazy gallery component");
 requireText(app, 'if (activeTab !== "moments" || !photoListComplete || !hasPhotos', "share stats only for populated Moments");
 requireText(app, 'activeTab !== "timeline" && (!timelineMounted || !photoListComplete)', "no hidden timeline on other cold starts");
-requireText(app, 'if (hasPhotos && !photoListComplete && (activeTab === "timeline" || activeTab === "moments"))', "gallery prewarm during visible pagination");
-requireText(app, "void loadPhotoGallery().catch(", "guarded gallery preload");
+requireText(app, "progress={photoListProgress}", "live gallery window during pagination");
 requireText(app, "正在加载照片视图…", "gallery chunk loading state");
 requireText(app, "function PhotoGridSkeleton(", "photo-grid skeleton loading surface");
 requireText(
@@ -126,11 +125,7 @@ requireText(
   'renderWorkspaceStatus(true)',
   "initial authenticated photo skeleton",
 );
-requireText(
-  app,
-  "photo-page-preview-skeleton",
-  "progressive catalog cover skeleton",
-);
+requireText(photoCard, 'className="photo-skeleton"', "shared progressive cover skeleton");
 assert(
   !app.includes('import WhatsNewPopup from "./components/whats-new/WhatsNewPopup";'),
   "WhatsNewPopup must not ship in the initial authenticated workspace chunk",
@@ -146,7 +141,7 @@ requireText(app, "window.requestIdleCallback(", "whats-new idle scheduling");
 requireText(app, "{ timeout: WHATS_NEW_IDLE_TIMEOUT_MS }", "whats-new idle timeout option");
 requireText(app, "window.cancelIdleCallback(idleTaskHandle);", "whats-new idle cancellation");
 requireText(app, "setTimeout(runWhenCurrent, 0);", "whats-new idle fallback");
-requireText(app, "if (loading || showSettings) return;", "whats-new loading and Settings gate");
+requireText(app, "if (loading || !photoListComplete || showSettings) return;", "whats-new loading and Settings gate");
 requireText(app, "setShowWhatsNewPopup(false);", "whats-new loading reset");
 requireText(app, "if (whatsNewMountRequest.current !== requestId) return;", "whats-new stale task guard");
 requireText(app, '<AuxiliaryLazyBoundary label="版本更新">', "whats-new isolated lazy boundary");
@@ -606,7 +601,7 @@ requireText(app, "const uploadIds = new Map", "stable per-file upload idempotenc
 requireText(app, "if (isBatchCancellation(error)) throw error;", "non-retryable auth cancellation");
 requireText(photoApi, "canPublishPhotoList({", "stale list write guard");
 requireText(photoApi, "loadPagedCollection({", "bounded catalog page loop");
-requireText(photoApi, "export const PHOTO_PAGE_SIZE = 24", "bounded initial photo page");
+requireText(photoPaging, "export const PHOTO_PAGE_SIZE = 24", "bounded initial photo page");
 requireText(photoApi, 'code === "photo-catalog-not-ready"', "legacy catalog materialization fallback");
 requireText(photoApi, 'code === "stale-photo-cursor"', "stale catalog restart");
 requireText(photoApi, 'code === "photo-catalog-mutating"', "mutation fallback refusal");
@@ -618,19 +613,12 @@ requireText(photoPaging, "page.nextCursor === cursor", "cursor progress guard");
 requireText(photoPaging, "page.revision !== revision", "catalog revision guard");
 requireText(photoPaging, "items.length !== total", "complete-page accounting");
 requireText(app, "onPage: (progress) =>", "progressive React publication");
-requireText(app, "<ProgressivePhotoPreview", "read-only first-page paint");
-requireText(
-  app,
-  "if (!fallbackMediaSource(event.currentTarget, sources))",
-  "read-only first-page media route and derivative fallback",
-);
-requireText(
-  app,
-  "setFailedSourceKey(sourceKey)",
-  "read-only first-page terminal placeholder",
-);
-requireText(app, "photos.slice(0, PHOTO_PAGE_SIZE)", "bounded progressive derivative preview");
-requireText(app, "setPhotoListComplete(progress.complete || hasStale)", "warm-cache completeness preservation");
+requireText(gallery, "progress.read(previewLimit)", "bounded growing preview");
+requireText(gallery, "progress?.loaded ?? flatPhotos.length", "scrolling across unfinished catalog pages");
+requireText(gallery, "!readOnly && <BatchOperationsBar", "no batch edits to incomplete catalogs");
+requireText(folder, "readOnly={readOnly}", "read-only folder browsing during pagination");
+requireText(photoCard, "eligible: coverLoadEligible && !readOnly", "no repair writes during pagination");
+requireText(app, "if (hasStale || !isCurrent()", "warm-cache completeness preservation");
 requireText(app, "{photoListComplete && <WorkspaceSidebar", "complete-only sidebar aggregates");
 requireText(
   app,
@@ -987,10 +975,10 @@ assert(
     < listPhotos.indexOf("await beginPhotoCatalogRebuild("),
   "ready legacy requests must reuse the active snapshot instead of rebuilding",
 );
-assert(
-  (app.match(/!photoListComplete/g) ?? []).length >= 7,
-  "partial lists must gate sidebar and every complete-library surface",
-);
+for (const tab of ["moments", "map", "capsule", "story"]) {
+  assert.match(app, new RegExp(String.raw`!photoListComplete\s*\? \(activeTab === "${tab}" \? renderPhotoListProgress`),
+    `partial lists must not populate the ${tab} aggregate`);
+}
 requireText(photoApi, "MEDIA_URL_REUSE_MIN_MS", "fresh SAS reuse threshold");
 requireText(photoApi, "previousExpiry >= nextExpiry", "non-regressing SAS reuse");
 requireText(photoApi, "export function selectFresherMediaUrl", "shared media freshness merge");
@@ -1244,7 +1232,7 @@ requireText(
 requireText(photoCard, "gifUsesOriginal ? markImageLoaded : undefined", "GIF original deadline exemption");
 requireText(media, "cf_cover=1", "bounded photo cover request marker");
 requireText(media, "cf_cover_retry=", "photo cover retry request cache busting");
-for (const source of [app, photoCard, mediaThumb, viewer]) {
+for (const source of [photoCard, mediaThumb, viewer]) {
   requireText(source, "withCoverRequestState(", "consistent derivative request key");
 }
 requireText(photoCard, "selectGridRetrySources(", "intentional original cover retry fallback");

@@ -201,7 +201,7 @@ const sharedConfig = {
 
 // A separate, opt-in document can start even when a phone cannot fetch ANY
 // hashed assets. Use the same React entry, API settings and styles as the SPA.
-async function buildOnlinePage() {
+async function buildOnlinePage(entry: string) {
   const result = await build({
     ...sharedConfig,
     root: clientDir,
@@ -231,6 +231,7 @@ async function buildOnlinePage() {
   const css = Buffer.from(style.source).toString().replace(/<\/style/gi, "<\\/style");
   const js = script.code.replace(/<\/script/gi, "<\\/script");
   return `${head}<meta name="cloudphoto-entry" content="online">
+    <meta name="cloudphoto-build" content="/${entry}">
     <style>${css}</style></head>
     <body><div id="root">正在打开 Cloud Photo 兼容版…</div><script>${js}</script></body></html>`;
 }
@@ -242,8 +243,10 @@ export default defineConfig({
     {
       name: "cloudphoto-online-page",
       apply: "build",
-      async generateBundle() {
-        this.emitFile({ type: "asset", fileName: "online.html", source: await buildOnlinePage() });
+      async generateBundle(_, bundle) {
+        const entry = Object.keys(bundle).find(name => /^assets\/index-[\w-]{8,}\.js$/.test(name));
+        if (!entry) throw new Error("Missing CloudPhoto entry for the compatibility page");
+        this.emitFile({ type: "asset", fileName: "online.html", source: await buildOnlinePage(entry) });
       },
     },
     VitePWA({

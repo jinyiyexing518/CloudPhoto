@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useMemo, useRef, memo } from "react";
 import { createPortal } from "react-dom";
 import {
   Photo,
+  type PhotoListProgress,
   updatePhotoSubject,
   renamePhoto as apiRenamePhoto,
   downloadPhotoApi,
@@ -40,6 +41,7 @@ import { useResilientVideoPlayback } from "../../services/useResilientVideoPlayb
 import { isVideoCoverKnownBroken } from "../../services/videoCoverRepair";
 import { needsPlaybackVideoCoverCapture } from "../../services/videoCoverRepairPolicy";
 import PhotoCard from "./PhotoCard";
+import type { FilterState } from "./filterState";
 import { useToast } from "../../contexts/ToastContext";
 import {
   formatPhotoDateTime,
@@ -79,6 +81,8 @@ let photoGalleryBatchMutationSequence = 0;
 
 interface Props {
   photos: Photo[];
+  progress?: PhotoListProgress | null;
+  filters?: FilterState;
   onDelete: (name: string) => void | Promise<void>;
   onSubjectUpdate: (name: string, subject: string) => void;
   onRenamePhoto: (name: string, newOriginalName: string) => void;
@@ -276,7 +280,9 @@ function createDefaultMomentsFilters(): MomentsFilterState {
 }
 
 function PhotoGallery({
-  photos,
+  photos: completePhotos,
+  progress,
+  filters,
   onDelete,
   onSubjectUpdate,
   onRenamePhoto,
@@ -318,6 +324,11 @@ function PhotoGallery({
   const shortcutHelpDialogRef = useRef<HTMLDivElement | null>(null);
   const shortcutHelpCloseRef = useRef<HTMLButtonElement | null>(null);
   const [selectedIdx, setSelectedIdx] = useState<number | null>(null);
+  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
+  const readOnly = !!progress;
+  const previewLimit = Math.max(visibleCount, selectedIdx === null ? 0 : selectedIdx + 2);
+  const photos = useMemo(() => progress ? progress.read(previewLimit) : completePhotos,
+    [completePhotos, progress, previewLimit]);
   const [selectedPhoto, setSelectedPhoto] = useState<Photo | null>(null);
   const {
     session: videoSession,
@@ -358,7 +369,7 @@ function PhotoGallery({
     address: geoAddress,
     loading: geoLoading,
     status: geoStatus,
-  } = usePhotoLocationAddress(selectedPhoto);
+  } = usePhotoLocationAddress(readOnly ? null : selectedPhoto);
   const selectedMapUrl = getGoogleMapsUrl(selectedPhoto?.gpsLat, selectedPhoto?.gpsLon);
   const [downloading, setDownloading] = useState(false);
   const [copyingImage, setCopyingImage] = useState(false);
@@ -379,12 +390,12 @@ function PhotoGallery({
     openVideo({
       photoName: photo.name,
       originalUrl: photo.url,
-      needsThumbnailCapture: needsPlaybackVideoCoverCapture(
+      needsThumbnailCapture: !readOnly && needsPlaybackVideoCoverCapture(
         Boolean(photo.thumbnailUrl),
         isVideoCoverKnownBroken(photo.name),
       ),
     });
-  }, [closeVideo, openVideo]);
+  }, [closeVideo, openVideo, readOnly]);
 
   useEffect(() => {
     if (!selectedPhoto) closeVideo();
@@ -402,7 +413,6 @@ function PhotoGallery({
   const [voiceError, setVoiceError] = useState<string | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
-  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
   const sentinelRef = useRef<HTMLDivElement>(null);
   const [momentsInsightsMap, setMomentsInsightsMap] = useState<Record<string, MomentInsight>>(
     () => readPrivateMomentInsights(privateMomentsWorkspace),
@@ -560,6 +570,7 @@ function PhotoGallery({
 
   // Flat photo list for keyboard navigation (ordered as displayed: by date desc or asc)
   const flatPhotos = useMemo(() => {
+    if (readOnly) return photos;
     return [...photos].sort((a, b) => {
       const getDate = (p: Photo) => sortKey === "taken"
         ? (p.takenAt ?? p.createdAt ?? p.lastModified) ?? ""
@@ -568,27 +579,39 @@ function PhotoGallery({
       const db = getDate(b);
       return reverseOrder ? da.localeCompare(db) : db.localeCompare(da);
     });
-  }, [photos, reverseOrder, sortKey]);
+  }, [photos, readOnly, reverseOrder, sortKey]);
 
   useEffect(() => {
     setVisibleCount(PAGE_SIZE);
-  }, [photos]);
+  }, [filters, reverseOrder, sortKey]);
+
+  const availableCount = progress?.loaded ?? flatPhotos.length;
+  const hasMore = !momentsMode && visibleCount < availableCount;
+  const secondBatchReady = readOnly && availableCount > PAGE_SIZE;
+  useEffect(() => {
+    if (secondBatchReady) setVisibleCount(count => Math.max(count, PAGE_SIZE * 2));
+  }, [secondBatchReady]);
 
   // Auto-load next page when the sentinel div scrolls into view
   useEffect(() => {
     const el = sentinelRef.current;
-    if (!el || typeof IntersectionObserver === "undefined") return;
+    if (!el || !hasMore || typeof IntersectionObserver === "undefined") return;
+    let active = true;
     const observer = new IntersectionObserver(
       (entries) => {
-        if (entries[0]?.isIntersecting) {
+        if (active && entries[0]?.isIntersecting) {
+          active = false;
           setVisibleCount((v) => v + PAGE_SIZE);
         }
       },
       { rootMargin: SCROLL_SENTINEL_MARGIN },
     );
     observer.observe(el);
-    return () => observer.disconnect();
-  }, [flatPhotos]);
+    return () => {
+      active = false;
+      observer.disconnect();
+    };
+  }, [hasMore, visibleCount]);
 
   useEffect(() => {
     if (!focusPhotoName) return;
@@ -628,7 +651,7 @@ function PhotoGallery({
   }, [focusPhotoName, focusRequestKey, visiblePhotos]);
 
   const memoryHighlights = useMemo(() => {
-    if (!showMemoryHighlights) return [];
+    if (readOnly || !showMemoryHighlights) return [];
     const now = new Date();
     const month = now.getMonth();
     const day = now.getDate();
@@ -640,7 +663,7 @@ function PhotoGallery({
         return d.getMonth() === month && d.getDate() === day && d.getFullYear() < now.getFullYear();
       })
       .slice(0, 8);
-  }, [flatPhotos, showMemoryHighlights]);
+  }, [flatPhotos, readOnly, showMemoryHighlights]);
 
   const importantMoments = useMemo(() => {
     if (!showImportantMoments) return [];
@@ -667,6 +690,7 @@ function PhotoGallery({
   // blocked the main thread and caused noticeable jank.
   const writeDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => {
+    if (readOnly) return;
     if (writeDebounceRef.current) clearTimeout(writeDebounceRef.current);
     const writeContext = capturePrivateMomentsContext(privateMomentsWorkspace);
     writeDebounceRef.current = setTimeout(() => {
@@ -678,7 +702,7 @@ function PhotoGallery({
     return () => {
       if (writeDebounceRef.current) clearTimeout(writeDebounceRef.current);
     };
-  }, [isCurrentMomentsContext, momentsInsightsMap, privateMomentsWorkspace]);
+  }, [isCurrentMomentsContext, momentsInsightsMap, privateMomentsWorkspace, readOnly]);
 
   useEffect(() => {
     if (!momentsMode) return;
@@ -813,6 +837,7 @@ function PhotoGallery({
   const selectedMomentInsight = selectedPhoto ? momentsInsightsMap[selectedPhoto.name] : undefined;
 
   const trackMomentView = useCallback((photoName: string) => {
+    if (readOnly) return;
     const requestContext = capturePrivateMomentsContext(privateMomentsWorkspace);
     if (!isCurrentMomentsContext(requestContext)) return;
     const viewer = (userName?.trim() || "匿名用户").slice(0, 80);
@@ -851,7 +876,7 @@ function PhotoGallery({
         showToast("照片浏览量暂时不可持久化，当前设备会先本地记录浏览变化", "info");
       }
     });
-  }, [isCurrentMomentsContext, privateMomentsWorkspace, userName]);
+  }, [isCurrentMomentsContext, privateMomentsWorkspace, readOnly, userName]);
 
   const navigateToPhoto = useCallback((idx: number) => {
     const photo = modalPhotos[idx];
@@ -919,6 +944,14 @@ function PhotoGallery({
     setIsFullscreen(false);
   }, [invalidateGpsSave]);
 
+  // A restarted cursor or the final client sort can move an open photo.
+  useEffect(() => {
+    if (!selectedPhoto || modalPhotos[selectedIdx ?? -1]?.name === selectedPhoto.name) return;
+    const index = modalPhotos.findIndex(photo => photo.name === selectedPhoto.name);
+    if (index < 0) closeViewer();
+    else setSelectedIdx(index);
+  }, [closeViewer, modalPhotos, selectedIdx, selectedPhoto]);
+
   const handleDownload = useCallback(async () => {
     if (!selectedPhoto || downloading) return;
     setDownloading(true);
@@ -951,6 +984,7 @@ function PhotoGallery({
         event.preventDefault();
         navigateToPhoto(selectedIdx + 1);
       }
+      if (readOnly) return;
       if ((event.key === "f" || event.key === "F") && !event.ctrlKey && !event.metaKey) {
         void handleModalFavoriteToggle();
       }
@@ -969,7 +1003,7 @@ function PhotoGallery({
       if (event.key === "?" || (event.key === "/" && event.shiftKey)) {
         setShowShortcutHelp((v) => !v);
       }
-  }, [closeViewer, handleDownload, handleModalFavoriteToggle, modalPhotos.length, navigateToPhoto, onDelete, selectedIdx, selectedPhoto]);
+  }, [closeViewer, handleDownload, handleModalFavoriteToggle, modalPhotos.length, navigateToPhoto, onDelete, readOnly, selectedIdx, selectedPhoto]);
 
   useModalFocusBoundary({
     active: selectedPhoto !== null,
@@ -1317,7 +1351,6 @@ function PhotoGallery({
     );
   }
 
-  const hasMore = !momentsMode && visibleCount < flatPhotos.length;
   const selectedVideoPoster = selectedPhoto?.thumbnailUrl ?? selectedPhoto?.previewUrl;
   const selectedVideoRender = selectedPhoto
     && videoSession?.photoName === selectedPhoto.name
@@ -1332,6 +1365,7 @@ function PhotoGallery({
       key={photo.name}
       photo={photo}
       priority={priority}
+      readOnly={readOnly}
       onClick={() => !selectMode && openModal(photo)}
       onDelete={() => onDelete(photo.name)}
       onToggleFavorite={(next) => { void onToggleFavorite(photo.name, next); }}
@@ -1348,7 +1382,7 @@ function PhotoGallery({
   return (
     <>
       {/* Batch selection toolbar */}
-      <BatchOperationsBar
+      {!readOnly && <BatchOperationsBar
         busy={batchMutationBusy}
         selectMode={selectMode}
         onToggleSelectMode={() => { setSelectMode((v) => !v); setSelected(new Set()); }}
@@ -1378,7 +1412,7 @@ function PhotoGallery({
             {groups.length > 1 && ` · ${groups.length} 个日期`}
           </span>
         )}
-      />
+      />}
 
       {showMemoryHighlights && memoryHighlights.length > 0 && (
         <section className="insight-section">
@@ -1565,11 +1599,11 @@ function PhotoGallery({
         <div ref={sentinelRef} className="timeline-more-wrap">
           {typeof IntersectionObserver === "undefined" ? (
             <button type="button" className="folder-show-more-btn" onClick={() => setVisibleCount(v => v + PAGE_SIZE)}>
-              加载更多（已显示 {visibleCount} / {flatPhotos.length} 张）
+              加载更多（已显示 {visibleCount} / {availableCount} 张）
             </button>
           ) : (
             <span className="timeline-more-hint">
-              已显示 {visibleCount} / {flatPhotos.length} 张，向下滚动加载更多
+              已显示 {visibleCount} / {availableCount} 张，向下滚动加载更多
             </span>
           )}
         </div>
@@ -1612,7 +1646,7 @@ function PhotoGallery({
                 <PhotoIcon name={isFullscreen ? "collapse" : "expand"} />
               </button>
               {selectedIdx !== null && (
-                <span className="modal-nav-counter">{selectedIdx + 1} / {modalPhotos.length}</span>
+                <span className="modal-nav-counter">{selectedIdx + 1} / {progress?.loaded ?? modalPhotos.length}</span>
               )}
               {selectedIdx !== null && selectedIdx > 0 && modalPhotos[selectedIdx - 1] && (
                 <button
@@ -1742,7 +1776,12 @@ function PhotoGallery({
                 <div className="modal-nav-hint">← → 切换 · Esc 关闭</div>
               )}
             </div>
-            <div className="modal-info">
+            {readOnly ? (
+              <div className="modal-info">
+                <span className="modal-filename-text">{getPhotoDisplayName(selectedPhoto.name, selectedPhoto.originalName)}</span>
+                <span className="modal-size">浏览中 · 图库加载完成后可编辑</span>
+              </div>
+            ) : <div className="modal-info">
               <div className="modal-info-row">
                 {editingName ? (
                   <span className="modal-subject-cell">
@@ -2039,7 +2078,7 @@ function PhotoGallery({
                   </>
                 )}
               </div>
-            </div>
+            </div>}
           </div>
         </div>,
         document.body,

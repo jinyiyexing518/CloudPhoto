@@ -139,7 +139,7 @@ test("Settings wires every key through the modal boundary and Escape through the
 });
 
 test("deferred WhatsNew cannot overlap Settings or steal its focus", () => {
-  assert.match(appSource, /if \(loading \|\| showSettings\) return;/);
+  assert.match(appSource, /if \(loading \|\| !photoListComplete \|\| showSettings\) return;/);
   assert.match(
     appSource,
     /\{showWhatsNewPopup && !showSettings && \([\s\S]*<AuxiliaryLazyBoundary label="版本更新">[\s\S]*<Suspense fallback=\{null\}><WhatsNewPopup \/><\/Suspense>/,

@@ -2,6 +2,7 @@ import { useRef, useState, useEffect, useCallback, useMemo } from "react";
 import { createPortal } from "react-dom";
 import {
   Photo,
+  type PhotoListProgress,
   updatePhotoSubject,
   renamePhoto as apiRenamePhoto,
   downloadPhotoApi,
@@ -113,37 +114,39 @@ function buildRenamedPhotoName(photo: Photo, inputName: string): string {
 
 // ─── Utilities ────────────────────────────────────────────────────────────────
 
-/** Returns immediate child sub-folder names at the given path level. */
-function getImmediateSubFolders(
-  photos: Photo[],
-  extraFolders: string[],
-  currentPath: string | null,
-): string[] {
-  const set = new Set<string>();
-  const allPaths = [
-    ...photos.map((p) => p.folder?.trim() ?? ""),
-    ...extraFolders,
-  ];
-  for (const f of allPaths) {
-    if (currentPath === null) {
-      if (f !== "") set.add(f.split("/")[0]);
-    } else if (currentPath !== "" && f.startsWith(currentPath + "/")) {
-      const next = f.slice(currentPath.length + 1).split("/")[0];
-      if (next) set.add(next);
-    }
-  }
-  return [...set].sort((a, b) => a.localeCompare(b));
+interface ChildFolder {
+  name: string;
+  count: number;
+  hasSubFolders: boolean;
 }
 
-/** Count photos directly or recursively under folderPath. */
-function countPhotosUnder(photos: Photo[], folderPath: string): number {
-  if (folderPath === "") {
-    return photos.filter((p) => (p.folder?.trim() ?? "") === "").length;
-  }
-  return photos.filter((p) => {
-    const f = p.folder?.trim() ?? "";
-    return f === folderPath || f.startsWith(folderPath + "/");
-  }).length;
+// Count descendants once per page, not once per folder card.
+function summarizeFolder(
+  photos: Photo[] | PhotoListProgress,
+  extraFolders: string[],
+  currentPath: string | null,
+) {
+  const children = new Map<string, ChildFolder>();
+  const directPhotos: Photo[] = [];
+  let uncategorizedCount = 0;
+  const prefix = currentPath ? `${currentPath}/` : "";
+  const addChild = (path: string, isPhoto: boolean) => {
+    if (currentPath === "" || !path.startsWith(prefix)) return;
+    const [name, child] = path.slice(prefix.length).split("/", 2);
+    if (!name) return;
+    const entry = children.get(name) ?? { name, count: 0, hasSubFolders: false };
+    if (isPhoto) entry.count++;
+    if (child) entry.hasSubFolders = true;
+    children.set(name, entry);
+  };
+  photos.forEach(photo => {
+    const path = photo.folder?.trim() ?? "";
+    if (path === currentPath) directPhotos.push(photo);
+    else if (currentPath === null && !path) uncategorizedCount++;
+    else addChild(path, true);
+  });
+  for (const path of extraFolders) addChild(path, false);
+  return { children, directPhotos, uncategorizedCount };
 }
 
 // ─── FolderCard ───────────────────────────────────────────────────────────────
@@ -156,6 +159,7 @@ function FolderCard({
   onRename,
   onDelete,
   hasSubFolders = false,
+  readOnly = false,
   interactionDisabled = false,
 }: {
   name: string;
@@ -165,6 +169,7 @@ function FolderCard({
   onRename?: (newName: string) => void;
   onDelete?: () => void;
   hasSubFolders?: boolean;
+  readOnly?: boolean;
   interactionDisabled?: boolean;
 }) {
   const [dragOver, setDragOver] = useState(false);
@@ -187,12 +192,12 @@ function FolderCard({
       aria-label={getFolderGroupLabel(name)}
       aria-disabled={interactionDisabled || undefined}
       onDragOver={(e) => {
-        if (interactionDisabled) return;
+        if (interactionDisabled || readOnly) return;
         e.preventDefault();
         e.dataTransfer.dropEffect = "move";
       }}
       onDragEnter={(e) => {
-        if (interactionDisabled) return;
+        if (interactionDisabled || readOnly) return;
         e.preventDefault();
         dragCount.current++;
         setDragOver(true);
@@ -203,7 +208,7 @@ function FolderCard({
         e.stopPropagation();
         dragCount.current = 0;
         setDragOver(false);
-        if (interactionDisabled) return;
+        if (interactionDisabled || readOnly) return;
         const photoName = e.dataTransfer.getData("photoName");
         const fromFolder = e.dataTransfer.getData("fromFolder");
         if (photoName && onDrop) onDrop(photoName, fromFolder);
@@ -232,7 +237,7 @@ function FolderCard({
         <button
           type="button"
           className="folder-card-open"
-          aria-label={getFolderOpenLabel(name, count)}
+          aria-label={getFolderOpenLabel(name, count, readOnly)}
           disabled={interactionDisabled}
           onClick={onClick}
         >
@@ -240,10 +245,10 @@ function FolderCard({
             <PhotoIcon name={hasSubFolders ? "folderOpen" : "folder"} />
           </span>
           <span className="folder-card-name">{displayName}</span>
-          <span className="folder-card-count">{count} 张</span>
+          <span className="folder-card-count">{readOnly ? "已加载 " : ""}{count} 张</span>
         </button>
       )}
-      {onRename && !editing && (
+      {onRename && !editing && !readOnly && (
         <button
           type="button"
           className="folder-card-rename-btn"
@@ -260,7 +265,7 @@ function FolderCard({
           <PhotoIcon name="edit" />
         </button>
       )}
-      {onDelete && !editing && (
+      {onDelete && !editing && !readOnly && (
         <button
           type="button"
           className="folder-card-delete-btn"
@@ -288,6 +293,7 @@ type FolderUploadProgress = UploadAggregateProgress & {
 
 interface Props {
   photos: Photo[];
+  progress?: PhotoListProgress | null;
   onDelete: (name: string) => void | Promise<void>;
   onSubjectUpdate: (name: string, subject: string) => void;
   onRenamePhoto: (name: string, newOriginalName: string) => void;
@@ -316,6 +322,7 @@ interface Props {
 
 export default function FolderView({
   photos,
+  progress,
   onDelete,
   onSubjectUpdate,
   onRenamePhoto,
@@ -345,11 +352,13 @@ export default function FolderView({
   };
 
   const showToast = useToast();
+  const readOnly = !!progress;
+  const photoCount = progress?.loaded ?? photos.length;
   // Initialize directly from localStorage so the persist effect never sees a stale null on mount.
   // FolderView is always rendered with key={contextKey}, so contextKey is constant per instance.
   const [currentPath, setCurrentPath] = useState<string | null>(() => {
     const stored = readPreference(`cf_path_${contextKey}`);
-    return stored !== null ? stored : photos.length === 0 ? "" : null;
+    return stored !== null ? stored : photoCount === 0 ? "" : null;
   });
   const [extraFolders, setExtraFolders] = useState<string[]>(() => {
     const stored = readPreference(`cf_xf_${contextKey}`);
@@ -413,7 +422,7 @@ export default function FolderView({
     const storedXF = readPreference(`cf_xf_${contextKey}`);
     try { setExtraFolders(storedXF ? (JSON.parse(storedXF) as string[]) : []); } catch { setExtraFolders([]); }
     const storedPath = readPreference(`cf_path_${contextKey}`);
-    setCurrentPath(storedPath !== null ? storedPath : photos.length === 0 ? "" : null);
+    setCurrentPath(storedPath !== null ? storedPath : photoCount === 0 ? "" : null);
     hydratedContextRef.current = contextKey;
   }, [contextKey]);
 
@@ -474,21 +483,24 @@ export default function FolderView({
 
   // Remove extra folders that now have real photos (they’re no longer "empty")
   useEffect(() => {
+    if (readOnly) return;
     const photoFolderSet = new Set(photos.map((p) => p.folder?.trim() ?? ""));
     setExtraFolders((prev) => {
       const cleaned = prev.filter((f) => !photoFolderSet.has(f));
       return cleaned.length === prev.length ? prev : cleaned;
     });
-  }, [photos]);
+  }, [photos, readOnly]);
 
-  const subFolders = getImmediateSubFolders(photos, extraFolders, currentPath);
+  const { children, directPhotos, uncategorizedCount } = useMemo(
+    () => summarizeFolder(progress ?? photos, extraFolders, currentPath),
+    [currentPath, extraFolders, photos, progress],
+  );
   // Newly-created folders bubble to the top; the rest remain alphabetical
   const displaySubFolders = [
-    ...newlyCreatedFolders.filter((n) => subFolders.includes(n)),
-    ...subFolders.filter((n) => !newlyCreatedFolders.includes(n)),
+    ...newlyCreatedFolders.flatMap(name => children.get(name) ?? []),
+    ...[...children.values()].filter(({ name }) => !newlyCreatedFolders.includes(name))
+      .sort((a, b) => a.name.localeCompare(b.name)),
   ];
-  const hasUncategorized =
-    currentPath === null && photos.some((p) => (p.folder?.trim() ?? "") === "");
 
   // Breadcrumb
   const crumbs: Array<{ label: string; path: string | null }> = [
@@ -520,7 +532,7 @@ export default function FolderView({
   const handleRenameFolder = async (oldName: string, newName: string) => {
     if (mutationBusy) return;
     const oldFull = fullFolderPath(oldName);
-    const validation = validateFolderRenameInput(oldFull, newName, displaySubFolders);
+    const validation = validateFolderRenameInput(oldFull, newName, [...children.keys()]);
     if (!validation.ok) {
       showToast(validation.error, "error");
       return;
@@ -597,7 +609,7 @@ export default function FolderView({
   };
 
   // All unique folder paths for the "move to" dropdown in the modal
-  const allFolderPaths = [
+  const allFolderPaths = readOnly ? [] : [
     ...new Set(photos.map((p) => p.folder?.trim() ?? "")),
   ].sort((a, b) => {
     if (a === "") return -1;
@@ -673,7 +685,7 @@ export default function FolderView({
       </nav>
 
       {/* Toolbar */}
-      <div className="folder-view-toolbar">
+      {!readOnly && <div className="folder-view-toolbar">
         {creatingFolder ? (
           <div className="folder-create-row">
             <input
@@ -705,7 +717,7 @@ export default function FolderView({
             )}
           </>
         )}
-      </div>
+      </div>}
 
       {showShareFolderDialog && currentPath !== null && createPortal(
         <div ref={shareFolderLayerRef} className="dialog-overlay" data-modal-layer onClick={closeShareFolderDialog}>
@@ -775,10 +787,11 @@ export default function FolderView({
       {/* Root view: folder cards */}
       {currentPath === null ? (
         <div className="photo-grid folder-section-grid">
-          {hasUncategorized && (
+          {uncategorizedCount > 0 && (
             <FolderCard
               name={UNCATEGORIZED}
-              count={countPhotosUnder(photos, "")}
+              readOnly={readOnly}
+              count={uncategorizedCount}
               onClick={() => setCurrentPath("")}
               onDrop={batchMutationBusy ? undefined : (photoName, fromFolder) => {
                 void moveByDragWithToast(photoName, fromFolder, "");
@@ -787,22 +800,23 @@ export default function FolderView({
               interactionDisabled={mutationBusy}
             />
           )}
-          {displaySubFolders.map((name) => (
+          {displaySubFolders.map(({ name, count, hasSubFolders }) => (
             <FolderCard
               key={name}
               name={name}
-              count={countPhotosUnder(photos, name)}
+              readOnly={readOnly}
+              count={count}
               onClick={() => navigateTo(name)}
               onDrop={mutationBusy ? undefined : (photoName, fromFolder) => {
                 void moveByDragWithToast(photoName, fromFolder, name);
               }}
               onRename={onRenameFolder ? (newName) => void handleRenameFolder(name, newName) : undefined}
               onDelete={() => void handleDeleteFolder(name)}
-              hasSubFolders={getImmediateSubFolders(photos, extraFolders, name).length > 0}
+              hasSubFolders={hasSubFolders}
               interactionDisabled={mutationBusy}
             />
           ))}
-          {!hasUncategorized && displaySubFolders.length === 0 && (
+          {!readOnly && !uncategorizedCount && displaySubFolders.length === 0 && (
             <div className="empty-gallery" style={{ gridColumn: "1 / -1" }}>
               还没有文件夹，点击「+ 新建文件夹」开始吧
               <button
@@ -820,16 +834,14 @@ export default function FolderView({
         <FolderContent
           key={currentPath}
           currentPath={currentPath}
+          readOnly={readOnly}
           subFolders={displaySubFolders}
-          directPhotos={photos.filter((p) => (p.folder?.trim() ?? "") === currentPath)}
-          allPhotos={photos}
-          allExtraFolders={extraFolders}
+          directPhotos={directPhotos}
           onNavigate={navigateTo}
           onDropToSubFolder={(photoName, fromFolder, subFolderName) => {
             const target = fullFolderPath(subFolderName);
             void moveByDragWithToast(photoName, fromFolder, target);
           }}
-          countPhotos={(subName) => countPhotosUnder(photos, fullFolderPath(subName))}
           allFolderPaths={allFolderPaths}
           onDelete={onDelete}
           onSubjectUpdate={onSubjectUpdate}
@@ -862,13 +874,11 @@ export default function FolderView({
 
 interface ContentProps {
   currentPath: string;
-  subFolders: string[];
+  readOnly: boolean;
+  subFolders: ChildFolder[];
   directPhotos: Photo[];
-  allPhotos: Photo[];
-  allExtraFolders: string[];
   onNavigate: (subFolderName: string) => void;
   onDropToSubFolder: (photoName: string, fromFolder: string, subFolderName: string) => void;
-  countPhotos: (subFolderName: string) => number;
   allFolderPaths: string[];
   onDelete: (name: string) => void | Promise<void>;
   onSubjectUpdate: (name: string, subject: string) => void;
@@ -895,13 +905,11 @@ interface ContentProps {
 
 function FolderContent({
   currentPath,
+  readOnly,
   subFolders,
   directPhotos,
-  allPhotos,
-  allExtraFolders,
   onNavigate,
   onDropToSubFolder,
-  countPhotos,
   allFolderPaths,
   onDelete,
   onSubjectUpdate,
@@ -931,7 +939,7 @@ function FolderContent({
   const touchStartX = useRef<number | null>(null);
   const [isDragOver, setIsDragOver] = useState(false);
   const [uploadSubject, setUploadSubject] = useState("");
-  const [renderLimit, setRenderLimit] = useState(GALLERY_EAGER_MEDIA_COUNT);
+  const [renderLimit, setRenderLimit] = useState(readOnly ? DEFAULT_PAGE_SIZE : GALLERY_EAGER_MEDIA_COUNT);
   const moreRef = useRef<HTMLButtonElement>(null);
 
   // Modal state
@@ -978,12 +986,12 @@ function FolderContent({
     openVideo({
       photoName: photo.name,
       originalUrl: photo.url,
-      needsThumbnailCapture: needsPlaybackVideoCoverCapture(
+      needsThumbnailCapture: !readOnly && needsPlaybackVideoCoverCapture(
         Boolean(photo.thumbnailUrl),
         isVideoCoverKnownBroken(photo.name),
       ),
     });
-  }, [closeVideo, openVideo]);
+  }, [closeVideo, openVideo, readOnly]);
 
   useEffect(() => {
     if (!selectedPhoto) closeVideo();
@@ -1012,7 +1020,7 @@ function FolderContent({
     address: geoAddress,
     loading: geoLoading,
     status: geoStatus,
-  } = usePhotoLocationAddress(selectedPhoto);
+  } = usePhotoLocationAddress(readOnly ? null : selectedPhoto);
   const selectedMapUrl = getGoogleMapsUrl(selectedPhoto?.gpsLat, selectedPhoto?.gpsLon);
   const [downloading, setDownloading] = useState(false);
   const [showOriginalPreview, setShowOriginalPreview] = useState(false);
@@ -1136,13 +1144,14 @@ function FolderContent({
   };
 
   const trackPhotoView = useCallback((photoName: string) => {
+    if (readOnly) return;
     void recordMomentViewApi(photoName, getLocalCalendarDateKey(new Date()), userName).catch((error) => {
       if (error instanceof ManagedMomentsUnavailableError && !momentsUnavailableNoticeShown.current) {
         momentsUnavailableNoticeShown.current = true;
         showToast("照片浏览量暂时不可持久化，稍后会继续尝试同步", "info");
       }
     });
-  }, [showToast, userName]);
+  }, [readOnly, showToast, userName]);
 
   // Navigate to a photo by index, resetting all edit state
   const navigateToPhoto = useCallback((idx: number, photoList: Photo[]) => {
@@ -1207,6 +1216,12 @@ function FolderContent({
     setSelectedPhoto(null);
     setShowOriginalPreview(false);
   }, [invalidateGpsSave]);
+  useEffect(() => {
+    if (!selectedPhoto || directPhotos[selectedIdx ?? -1]?.name === selectedPhoto.name) return;
+    const index = directPhotos.findIndex(photo => photo.name === selectedPhoto.name);
+    if (index < 0) closeViewer();
+    else setSelectedIdx(index);
+  }, [closeViewer, directPhotos, selectedIdx, selectedPhoto]);
   const closeQuickMoveDialog = useCallback(() => {
     if (quickMoveBusy) return false;
     setQuickMovePhoto(null);
@@ -1636,20 +1651,20 @@ function FolderContent({
     <section
       className={`folder-section${isDragOver ? " folder-drag-over" : ""}`}
       style={isDragOver ? { outline: "2px dashed #4a90e2", borderRadius: "8px" } : undefined}
-      onDragOver={(e) => { e.preventDefault(); e.dataTransfer.dropEffect = "move"; }}
-      onDragEnter={(e) => { e.preventDefault(); dragCount.current++; setIsDragOver(true); }}
-      onDragLeave={() => { dragCount.current--; if (dragCount.current === 0) setIsDragOver(false); }}
+      onDragOver={readOnly ? undefined : (e) => { e.preventDefault(); e.dataTransfer.dropEffect = "move"; }}
+      onDragEnter={readOnly ? undefined : (e) => { e.preventDefault(); dragCount.current++; setIsDragOver(true); }}
+      onDragLeave={readOnly ? undefined : () => { dragCount.current--; if (dragCount.current === 0) setIsDragOver(false); }}
       onDrop={(e) => {
         e.preventDefault();
         dragCount.current = 0;
         setIsDragOver(false);
-        if (batchMutationBusy) return;
+        if (readOnly || batchMutationBusy) return;
         const name = e.dataTransfer.getData("photoName");
         const from = e.dataTransfer.getData("fromFolder");
         if (name) void moveByDragWithToast(name, from, currentPath);
       }}
     >
-      {directPhotos.length > 0 && (
+      {!readOnly && directPhotos.length > 0 && (
         <BatchOperationsBar
           busy={batchMutationBusy}
           className="gallery-batch-toolbar--folder"
@@ -1715,27 +1730,26 @@ function FolderContent({
 
       <div className="photo-grid folder-section-grid">
         {/* Sub-folder cards first */}
-        {subFolders.map((sub) => {
-          const subFullPath = currentPath === "" ? sub : `${currentPath}/${sub}`;
-          return (
-            <FolderCard
-              key={sub}
-              name={sub}
-              count={countPhotos(sub)}
-              onClick={() => onNavigate(sub)}
-              onDrop={batchMutationBusy ? undefined : (photoName, fromFolder) => onDropToSubFolder(photoName, fromFolder, sub)}
-              onRename={onRenameSubFolder ? (newSub) => onRenameSubFolder(sub, newSub) : undefined}
-              onDelete={onDeleteSubFolder ? () => onDeleteSubFolder(sub) : undefined}
-              hasSubFolders={getImmediateSubFolders(allPhotos, allExtraFolders, subFullPath).length > 0}
-              interactionDisabled={batchMutationBusy}
-            />
-          );
-        })}
+        {subFolders.map(({ name, count, hasSubFolders }) => (
+          <FolderCard
+            key={name}
+            name={name}
+            readOnly={readOnly}
+            count={count}
+            onClick={() => onNavigate(name)}
+            onDrop={batchMutationBusy ? undefined : (photoName, fromFolder) => onDropToSubFolder(photoName, fromFolder, name)}
+            onRename={onRenameSubFolder ? (newSub) => onRenameSubFolder(name, newSub) : undefined}
+            onDelete={onDeleteSubFolder ? () => onDeleteSubFolder(name) : undefined}
+            hasSubFolders={hasSubFolders}
+            interactionDisabled={batchMutationBusy}
+          />
+        ))}
 
         {displayedPhotos.map((photo, index) => (
           <PhotoCard
             key={photo.name}
             photo={photo}
+            readOnly={readOnly}
             priority={index < GALLERY_EAGER_MEDIA_COUNT}
             onClick={() => !selectMode && openModal(photo)}
             onDelete={() => onDelete(photo.name)}
@@ -1751,7 +1765,7 @@ function FolderContent({
               if (!batchMutationBusy) toggleSelect(photo.name);
             } : undefined}
             interactionDisabled={batchMutationBusy}
-            draggable={!selectMode && !batchMutationBusy}
+            draggable={!readOnly && !selectMode && !batchMutationBusy}
             onDragStart={(e) => {
               e.dataTransfer.setData("photoName", photo.name);
               e.dataTransfer.setData("fromFolder", currentPath);
@@ -1761,7 +1775,7 @@ function FolderContent({
         ))}
 
         {/* Upload group */}
-        <div className={`folder-upload-group${!subFolders.length && !directPhotos.length ? " folder-upload-group--empty" : ""}`}>
+        {!readOnly && <div className={`folder-upload-group${!subFolders.length && !directPhotos.length ? " folder-upload-group--empty" : ""}`}>
           <input
             className="folder-upload-subject"
             type="text"
@@ -1793,7 +1807,7 @@ function FolderContent({
             )}
           </button>
           <input ref={inputRef} type="file" accept="image/*,video/*" multiple hidden onChange={handleFiles} disabled={batchMutationBusy} />
-        </div>
+        </div>}
       </div>
 
       {hiddenCount > 0 && (
@@ -1970,7 +1984,12 @@ function FolderContent({
                 <div className="modal-nav-hint">← → 切换 · Esc 关闭</div>
               )}
             </div>
-            <div className="modal-info">
+            {readOnly ? (
+              <div className="modal-info">
+                <span className="modal-filename-text">{displayName(selectedPhoto)}</span>
+                <span className="modal-size">浏览中 · 图库加载完成后可编辑</span>
+              </div>
+            ) : <div className="modal-info">
 
               {/* Filename row with rename */}
               <div className="modal-info-row">
@@ -2247,7 +2266,7 @@ function FolderContent({
                   </>
                 )}
               </div>
-            </div>
+            </div>}
             </div>
         </div>,
         document.body,

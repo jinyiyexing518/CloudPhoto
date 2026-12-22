@@ -1,11 +1,12 @@
 import { getDangerousOperationSnapshot } from "./dangerousOperationGate.ts";
-import type { PwaUpdateBrowserWindow, PwaUpdatePreparationResult } from "./updatePolicy.ts";
+import { currentAppEntry } from "./deploymentRecovery.ts";
+import type { PwaUpdateActivationResult, PwaUpdateBrowserWindow, PwaUpdatePreparationResult } from "./updatePolicy.ts";
 
 export const PWA_UPDATE_MIN_GAP_MS = 60 * 1000;
 export const PWA_STANDALONE_UPDATE_INTERVAL_MS = 5 * 60 * 1000;
 export const PWA_BROWSER_UPDATE_INTERVAL_MS = 15 * 60 * 1000;
 
-const UPDATE_ACTIVATION_TIMEOUT_MS = 6_000;
+const UPDATE_ACTIVATION_TIMEOUT_MS = 1_500;
 
 async function bounded<T>(promise: Promise<T>): Promise<T | "timed-out"> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -23,6 +24,7 @@ function waitForTransition(
   target: EventTarget,
   event: string,
   ready: () => boolean,
+  timeoutMs = UPDATE_ACTIVATION_TIMEOUT_MS,
 ): Promise<"ready" | "timed-out"> {
   return new Promise((resolve) => {
     const finish = (result: "ready" | "timed-out") => {
@@ -33,7 +35,7 @@ function waitForTransition(
     const listener = () => {
       if (ready()) finish("ready");
     };
-    const timeout = setTimeout(() => finish("timed-out"), UPDATE_ACTIVATION_TIMEOUT_MS);
+    const timeout = setTimeout(() => finish("timed-out"), timeoutMs);
     target.addEventListener(event, listener);
   });
 }
@@ -68,13 +70,13 @@ export async function prepareWorker(target: PwaUpdateBrowserWindow): Promise<Pwa
   return activated;
 }
 
-export type AppShellStatus = "current" | "changed" | "unknown";
+export type AppShellStatus = "current" | { build: string } | "unknown";
 
-/** Only probe on an update signal or timeout, never on the login hot path. */
+/** Probe only on an update signal or explicit action, never on the login hot path. */
 export async function compareAppShell(
   target: Partial<Pick<Window, "document" | "fetch" | "navigator">>,
 ): Promise<AppShellStatus> {
-  const entry = target.document?.querySelector('script[type="module"][src]')?.getAttribute("src");
+  const entry = currentAppEntry(target.document);
   if (!entry || !/^\/assets\/index-[\w-]{8,}\.js$/.test(entry)
     || !target.fetch || target.navigator?.onLine === false) return "unknown";
 
@@ -92,16 +94,41 @@ export async function compareAppShell(
       return "unknown";
     }
     const live = (await response.text()).match(
-      /<script\b[^>]*\btype="module"[^>]*\bsrc="(\/assets\/index-[\w-]{8,}\.js)"/,
-    )?.[1];
+      /<script\b[^>]*\btype="module"[^>]*\bsrc="(\/assets\/index-([\w-]{8,})\.js)"/,
+    );
     if (!live) return "unknown";
-    return live === entry ? "current" : "changed";
+    return live[1] === entry ? "current" : { build: live[2] };
   } catch (error) {
     console.warn("[PWA] Cannot verify app shell:", error);
     return "unknown";
   } finally {
     clearTimeout(timeout);
   }
+}
+
+export async function openVerifiedUpdate(
+  target: PwaUpdateBrowserWindow,
+  navigate: (build: string) => void,
+): Promise<PwaUpdateActivationResult> {
+  const shell = await compareAppShell(target);
+  if (typeof shell === "string") return shell;
+  const offline = () => target.navigator?.onLine === false;
+  if (offline()) return "offline";
+  if (getDangerousOperationSnapshot().active) return "blocked-transferring";
+  try {
+    if (await prepareWorker(target) === "blocked-transferring") return "blocked-transferring";
+  } catch (error) {
+    // Installed mobile workers can disappear during activation. The explicit
+    // navigation bypasses that worker and was verified independently above.
+    console.warn("[PWA] Using the verified network entry:", error);
+  }
+  if (offline()) return "offline";
+  if (getDangerousOperationSnapshot().active) return "blocked-transferring";
+  navigate(shell.build);
+  // A WebView can ignore replace(). Keep the action busy until the page
+  // actually leaves; the destination independently verifies its own build.
+  const leaving = await waitForTransition(target, "pagehide", () => true, 8_000);
+  return leaving === "ready" ? "updated" : "timed-out";
 }
 
 type UpdateRegistration = Pick<ServiceWorkerRegistration, "update">;

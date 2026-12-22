@@ -543,6 +543,7 @@ function checkHashedAssets(configPath) {
   const online = readFileSync(join(dirname(configPath), "online.html"), "utf8");
   if (
     !online.includes('<meta name="cloudphoto-entry" content="online">')
+    || !online.includes(`<meta name="cloudphoto-build" content="/assets/${basename(entryScripts[0])}">`)
     || !online.includes("login-username")
     || !online.includes(".photo-grid")
     || /<script\b[^>]*\bsrc=|<link\b[^>]*rel="(?:stylesheet|modulepreload)"|url\(["']?\/assets\//i.test(online)

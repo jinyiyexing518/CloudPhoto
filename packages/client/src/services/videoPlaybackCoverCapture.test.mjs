@@ -142,7 +142,7 @@ test("both viewers include known-broken covers and publish one shared repair res
   for (const source of [gallery, folder]) {
     assert.match(
       source,
-      /needsThumbnailCapture:\s*needsPlaybackVideoCoverCapture\([\s\S]{0,120}isVideoCoverKnownBroken\(photo\.name\)/,
+      /needsThumbnailCapture:\s*!readOnly && needsPlaybackVideoCoverCapture\([\s\S]{0,120}isVideoCoverKnownBroken\(photo\.name\)/,
     );
     assert.match(source, /onThumbnailCaptured:/);
     assert.match(source, /onThumbnailUpdate\?\.\(photoName, thumbnailUrl\)/);

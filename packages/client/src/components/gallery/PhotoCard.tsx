@@ -99,6 +99,7 @@ interface Props {
   selected?: boolean;
   onSelect?: (e: React.MouseEvent) => void;
   interactionDisabled?: boolean;
+  readOnly?: boolean;
   draggable?: boolean;
   onDragStart?: (e: React.DragEvent<HTMLElement>) => void;
   onDragEnd?: (e: React.DragEvent<HTMLElement>) => void;
@@ -115,6 +116,7 @@ function PhotoCard({
   selected,
   onSelect,
   interactionDisabled = false,
+  readOnly = false,
   draggable,
   onDragStart,
   onDragEnd,
@@ -137,7 +139,7 @@ function PhotoCard({
     .map(getPreferredMediaUrl);
   const originalImageUrl = getPreferredMediaUrl(photo.url);
   const { targetRef: videoRepairTargetRef, state: videoRepairState, markDerivativeBroken } =
-    useVideoCoverRepair(photo);
+    useVideoCoverRepair(photo, !readOnly);
 
   const [showConfirm, setShowConfirm] = useState(false);
   const [deletePending, setDeletePending] = useState(false);
@@ -166,7 +168,7 @@ function PhotoCard({
   const publishedRepairUrlRef = useRef<string | null>(null);
   const coverAttemptReleaseRef = useRef<{ key: string; release: () => void } | null>(null);
   const photoCoverRepairState = usePhotoCoverRepair(photo, {
-    eligible: coverLoadEligible,
+    eligible: coverLoadEligible && !readOnly,
     derivativeBroken: imgFailed && listedDerivativeImageSources.length > 0,
     retryKey: imageRetryKey,
   });
@@ -209,7 +211,7 @@ function PhotoCard({
     ? retryStaticAnimatedSrc
     : retryOriginalImageUrl;
   const selectionMode = onSelect !== undefined;
-  const actionsBlocked = selectionMode || interactionDisabled;
+  const actionsBlocked = selectionMode || interactionDisabled || readOnly;
   const gifUsesOriginal = isGif && !gifPaused && !actionsBlocked;
   const coverDeadlineSources = isAudio || (isVideo && !useVideoThumb) || gifUsesOriginal
     ? null
@@ -352,7 +354,8 @@ function PhotoCard({
   }, [lowDataImageSrc, staticAnimatedSrc, originalImageUrl]);
 
   const automaticImageCoverRepairPending = (
-    !isVideo
+    !readOnly
+    && !isVideo
     && !isAudio
     && photoCoverRepairState.strategy === "server"
     && (
@@ -372,7 +375,8 @@ function PhotoCard({
     && imgFailed
   );
   const clientCoverNeedsCapture = (
-    !isVideo
+    !readOnly
+    && !isVideo
     && !isAudio
     && !clientPersistedThumbnailUrl
     && photoCoverRepairState.strategy === "client"
@@ -575,7 +579,7 @@ function PhotoCard({
     selected: !!selected,
   };
   const groupLabel = getPhotoCardGroupLabel(labelInput);
-  const primaryActionLabel = !selectionMode && photoCoverFailed && !clientCoverUnavailable
+  const primaryActionLabel = !readOnly && !selectionMode && photoCoverFailed && !clientCoverUnavailable
     ? `重试加载 ${displayName} 封面`
     : !selectionMode && clientCoverNeedsCapture
       ? `为 ${displayName} 生成封面`
@@ -686,7 +690,7 @@ function PhotoCard({
     clientY: number,
     anchor: HTMLElement,
   ) => {
-    if (interactionDisabled || selectionMode) return;
+    if (actionsBlocked) return;
     setCtxMenu(getPhotoContextMenuPosition({
       clientX,
       clientY,
@@ -710,15 +714,17 @@ function PhotoCard({
   }, [actionsBlocked, isGif]);
 
   useEffect(() => {
-    if (!ctxMenu || (!interactionDisabled && !selectionMode)) return;
+    if (!ctxMenu || !actionsBlocked) return;
     closeContextMenu();
-  }, [ctxMenu, interactionDisabled, selectionMode]);
+  }, [ctxMenu, actionsBlocked]);
 
   const handlePrimaryAction = (event: React.MouseEvent<HTMLButtonElement>) => {
     if (interactionDisabled) return;
     event.currentTarget.focus({ preventScroll: true });
     if (selectionMode) {
       onSelect?.(event);
+    } else if (readOnly) {
+      onClick();
     } else if (clientCoverNeedsCapture) {
       retryImage();
     } else if (photoCoverFailed && !clientCoverUnavailable) {
@@ -741,7 +747,7 @@ function PhotoCard({
         title={displayName}
         onContextMenu={(e) => {
           e.preventDefault();
-          if (interactionDisabled || selectionMode) return;
+          if (actionsBlocked) return;
           openContextMenu(e.clientX, e.clientY, e.currentTarget);
         }}
       >
@@ -752,8 +758,8 @@ function PhotoCard({
           aria-label={primaryActionLabel}
           aria-describedby={primaryDescriptionIds || undefined}
           aria-pressed={selectionMode ? !!selected : undefined}
-          aria-haspopup={!selectionMode && !interactionDisabled ? "menu" : undefined}
-          aria-expanded={!selectionMode && !interactionDisabled ? !!ctxMenu : undefined}
+          aria-haspopup={!actionsBlocked ? "menu" : undefined}
+          aria-expanded={!actionsBlocked ? !!ctxMenu : undefined}
           disabled={interactionDisabled}
           onClick={handlePrimaryAction}
           onKeyDown={(event) => {
@@ -878,7 +884,7 @@ function PhotoCard({
                 className="photo-thumb-error"
                 role="status"
               >
-                {clientCoverUnavailable
+                {readOnly ? "暂无封面，点击查看" : clientCoverUnavailable
                   ? `当前浏览器无法生成 ${clientCoverFormatLabel} 封面`
                   : brokenImageCoverRepairPending
                     ? "封面加载失败，正在后台修复…"
@@ -1037,7 +1043,7 @@ function PhotoCard({
         document.body,
       )}
 
-      {ctxMenu && !interactionDisabled && !selectionMode && createPortal(
+      {ctxMenu && !actionsBlocked && createPortal(
         <div
           className="photo-ctx-backdrop"
           onClick={() => closeContextMenu()}
