@@ -21,21 +21,67 @@
           reason => ({ status: "rejected", reason })
         )));
       }
+      // A failed stylesheet can still have a non-null sheet in mobile browsers.
+      window.addEventListener("error", function (event) {
+        var link = event.target;
+        if (link && link.rel === "stylesheet" && /^\/assets\/index-[\w-]+\.css$/.test(link.getAttribute("href"))) {
+          var style = document.createElement("link");
+          style.rel = "stylesheet";
+          style.href = "/recovery/login.css";
+          document.head.appendChild(style);
+        }
+      }, true);
     </script>
     <style>
-      #boot-help { text-align: center; padding: 32vh 16px 0; font: 16px/1.6 system-ui, sans-serif; color: #334155; animation: boot-wait 4s step-end; }
-      #boot-help a { display: inline-block; padding: 12px; color: #0067b8; }
-      @keyframes boot-wait { from { visibility: hidden; } to { visibility: visible; } }
+      #boot-help { text-align: center; padding: 32vh 16px 0; font: 16px/1.6 system-ui, sans-serif; color: #475569; }
+      #boot-help strong { font-size: 24px; color: #0078d4; }
+      #boot-help button { min-height: 44px; padding: 8px 24px; border: 0; border-radius: 10px; font: inherit; color: white; background: #0067b8; }
     </style>
   </head>
   <body>
     <div id="root">
       <div id="boot-help">
         <strong>Cloud Photo</strong>
-        <p>如果页面一直打不开，请试试兼容版。</p>
-        <a href="/online.html?__cf_reload=1">打开兼容版</a>
+        <p role="status">正在打开相册…</p>
+        <button type="button" hidden>重试</button>
+        <noscript>请启用 JavaScript 后再打开相册。</noscript>
       </div>
     </div>
+    <script>
+      (function () {
+        var help = document.getElementById("boot-help");
+        var button = help.querySelector("button");
+        var message = help.querySelector("p");
+        var attempted = false;
+        function start() {
+          if (window.__CF_STARTED__ || !document.getElementById("boot-help")) return;
+          attempted = true;
+          button.hidden = true;
+          message.textContent = "正在打开相册…";
+          var script = document.createElement("script");
+          var timeout = setTimeout(failed, 15000);
+          function failed() {
+            clearTimeout(timeout);
+            if (window.__CF_STARTED__) return;
+            message.textContent = "暂时无法打开相册，请检查网络后重试。";
+            button.hidden = false;
+          }
+          script.onerror = failed;
+          script.onload = function () {
+            clearTimeout(timeout);
+            if (!window.__CF_STARTED__) failed();
+          };
+          script.src = "/recovery/start.js";
+          document.head.appendChild(script);
+        }
+        button.onclick = start;
+        function checkStartup() {
+          if (!attempted && !window.__CF_STARTED__) start();
+        }
+        window.addEventListener("load", checkStartup, { once: true });
+        setTimeout(checkStartup, 8000);
+      })();
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

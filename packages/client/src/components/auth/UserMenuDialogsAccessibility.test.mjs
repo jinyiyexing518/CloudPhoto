@@ -11,8 +11,8 @@ const shortcutsHelpDialog = read("./ShortcutsHelpDialog.tsx");
 const installGuideDialog = read("./InstallGuideDialog.tsx");
 
 test("user-menu dialogs restore through the connected avatar trigger", () => {
-  assert.match(authenticatedApp, /const ShortcutsHelpDialog = lazy\(loadShortcutsHelpDialog\)/);
-  assert.match(authenticatedApp, /const InstallGuideDialog = lazy\(loadInstallGuideDialog\)/);
+  assert.match(authenticatedApp, /const ShortcutsHelpDialog = lazyView\(loadShortcutsHelpDialog\)/);
+  assert.match(authenticatedApp, /const InstallGuideDialog = lazyView\(loadInstallGuideDialog\)/);
   assert.match(authenticatedApp, /import\("\.\/components\/auth\/ShortcutsHelpDialog"\)/);
   assert.match(authenticatedApp, /import\("\.\/components\/auth\/InstallGuideDialog"\)/);
   assert.match(

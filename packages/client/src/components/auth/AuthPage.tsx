@@ -7,11 +7,7 @@ import {
   type KeyboardEvent,
 } from "react";
 import { useAuth } from "../../contexts/AuthContext";
-import {
-  reportLazyBoundaryFailure,
-  requestDeploymentRefresh,
-} from "../../pwa/deploymentRecovery";
-import ErrorBoundary, { renderErrorFallback } from "../shared/ErrorBoundary";
+import ErrorBoundary, { lazyView, renderErrorFallback } from "../shared/ErrorBoundary";
 import PasswordField from "./PasswordField";
 import type { RegisterFormProps } from "./RegisterForm";
 
@@ -19,9 +15,9 @@ type AuthTab = "login" | "register";
 
 type AuthPageProps = Pick<RegisterFormProps, "onAuthIntent">;
 
-let registerFormPromise: Promise<typeof import("./RegisterForm")> | null = null;
+const RegisterForm = lazyView(() => import("./RegisterForm"));
 
-function RegisterFormUnavailable({ active }: RegisterFormProps) {
+function RegisterFormUnavailable({ active, retry }: { active: boolean; retry: () => void }) {
   return (
     <div
       id="register-panel"
@@ -30,31 +26,10 @@ function RegisterFormUnavailable({ active }: RegisterFormProps) {
       aria-labelledby="register-tab"
       hidden={!active}
     >
-      {renderErrorFallback(
-        "注册表单",
-        true,
-        requestDeploymentRefresh,
-      )}
+      {renderErrorFallback("注册表单", retry)}
     </div>
   );
 }
-
-const unavailableRegisterFormModule: typeof import("./RegisterForm") = {
-  default: RegisterFormUnavailable,
-};
-
-const loadRegisterForm = () => {
-  registerFormPromise ??= import("./RegisterForm").then(
-    (module) => module ?? unavailableRegisterFormModule,
-    (error) => {
-      reportLazyBoundaryFailure(error);
-      return unavailableRegisterFormModule;
-    },
-  );
-  return registerFormPromise;
-};
-const RegisterForm = lazy(loadRegisterForm);
-const preloadRegisterForm = () => { void loadRegisterForm(); };
 
 function InstallGuidance() {
   return <p>浏览器菜单安装；iOS：分享 → 添加到主屏幕。</p>;
@@ -78,7 +53,6 @@ export function BasicAuthPage(props: AuthPageProps) {
 }
 
 export default function AuthPage(props: AuthPageProps) {
-  if (location.pathname === "/online.html") return <BasicAuthPage {...props} />;
   return (
     <main className="auth-page">
       <div className="auth-shell">
@@ -145,7 +119,7 @@ function AuthPanel({ onAuthIntent, basic = false }: AuthPageProps & { basic?: bo
   const switchTab = (nextTab: AuthTab) => {
     if (nextTab === "register") {
       setRegistrationOpened(true);
-      void loadRegisterForm();
+      RegisterForm.preload();
     }
     setTab(nextTab);
     setError("");
@@ -173,7 +147,7 @@ function AuthPanel({ onAuthIntent, basic = false }: AuthPageProps & { basic?: bo
   return (
     <section className="auth-panel" aria-labelledby="auth-panel-title">
       <header className="auth-panel-header">
-        <p className="auth-panel-kicker">{basic ? "CloudPhoto · 兼容版" : tab === "login" ? "欢迎回来" : "加入 CloudPhoto"}</p>
+        <p className="auth-panel-kicker">{tab === "login" ? "欢迎回来" : "加入 CloudPhoto"}</p>
         <h2 id="auth-panel-title">{tab === "login" ? "登录账号" : "创建账号"}</h2>
         <p>{temporary
           ? "浏览器限制了存储。登录仅在当前页面有效，关闭或刷新后需重新登录。"
@@ -193,8 +167,8 @@ function AuthPanel({ onAuthIntent, basic = false }: AuthPageProps & { basic?: bo
             aria-controls={`${key}-panel`}
             tabIndex={tab === key ? 0 : -1}
             onClick={() => switchTab(key)}
-            onPointerEnter={key === "register" ? preloadRegisterForm : undefined}
-            onFocus={key === "register" ? preloadRegisterForm : undefined}
+            onPointerEnter={key === "register" ? RegisterForm.preload : undefined}
+            onFocus={key === "register" ? RegisterForm.preload : undefined}
             onKeyDown={handleTabKeyDown}
           >
             {key === "login" ? "登录" : "注册"}
@@ -290,7 +264,7 @@ function AuthPanel({ onAuthIntent, basic = false }: AuthPageProps & { basic?: bo
             </div>
           ) : null}
         >
-          <ErrorBoundary fallback={<RegisterFormUnavailable active={tab === "register"} />}>
+          <ErrorBoundary fallback={retry => <RegisterFormUnavailable active={tab === "register"} retry={retry} />}>
             <RegisterForm active={tab === "register"} onAuthIntent={onAuthIntent} />
           </ErrorBoundary>
         </Suspense>

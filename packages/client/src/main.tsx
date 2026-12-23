@@ -1,6 +1,6 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
-import App from "./App";
+import App, { preloadSavedWorkspace } from "./App";
 import "./index.css";
 import { installDeploymentRecovery } from "./pwa/deploymentRecovery";
 import {
@@ -15,21 +15,8 @@ const PWA_REGISTRATION_IDLE_TIMEOUT_MS = 2_000;
 const installWindow = window as Window & PwaUpdateBrowserWindow & {
   __CF_PWA__?: Event;
   __CF_PWA_INSTALLED__?: boolean;
+  __CF_STARTED__?: boolean;
 };
-try {
-  installWindow.__CF_SW_CONTAINER__ = navigator.serviceWorker;
-} catch {
-  console.warn("[PWA] Service worker access is restricted");
-}
-installDeploymentRecovery(installWindow);
-
-window.addEventListener("beforeinstallprompt", (event) => {
-  event.preventDefault();
-  installWindow.__CF_PWA__ = event;
-});
-window.addEventListener("appinstalled", () => {
-  installWindow.__CF_PWA_INSTALLED__ = true;
-});
 
 let disposePwaUpdateChecks: (() => void) | undefined;
 
@@ -72,10 +59,30 @@ const schedulePwaRegistration = () => {
   else window.addEventListener("load", startRegistration, { once: true });
 };
 
-ReactDOM.createRoot(document.getElementById("root")!).render(
-  <React.StrictMode>
-    <App />
-  </React.StrictMode>
-);
+// A slow module may finish after the self-contained startup script. Only the
+// first entry owns React, auth restoration, and browser listeners.
+if (!installWindow.__CF_STARTED__) {
+  try {
+    installWindow.__CF_SW_CONTAINER__ = navigator.serviceWorker;
+  } catch {
+    console.warn("[PWA] Service worker access is restricted");
+  }
+  installDeploymentRecovery(installWindow);
+  window.addEventListener("beforeinstallprompt", (event) => {
+    event.preventDefault();
+    installWindow.__CF_PWA__ = event;
+  });
+  window.addEventListener("appinstalled", () => {
+    installWindow.__CF_PWA_INSTALLED__ = true;
+  });
 
-if (location.pathname !== "/online.html") schedulePwaRegistration();
+  preloadSavedWorkspace();
+  ReactDOM.createRoot(document.getElementById("root")!).render(
+    <React.StrictMode>
+      <App />
+    </React.StrictMode>
+  );
+  installWindow.__CF_STARTED__ = true;
+
+  if (!document.querySelector('meta[name="cloudphoto-build"]')) schedulePwaRegistration();
+}

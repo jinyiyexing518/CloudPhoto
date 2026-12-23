@@ -5,7 +5,6 @@ import {
   useCallback,
   useMemo,
   useRef,
-  lazy,
   Suspense,
   type FocusEvent as ReactFocusEvent,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -64,14 +63,14 @@ import {
 } from "./utils/dateFormat";
 import { scorePhotoImportance, MOMENTS_MAX_PHOTOS } from "@cloudphoto/algorithm";
 const loadPhotoGallery = () => import("./components/gallery/PhotoGallery");
-const PhotoGallery = lazy(loadPhotoGallery);
-const FolderView = lazy(() => import("./components/gallery/FolderView"));
+const PhotoGallery = lazyView(loadPhotoGallery);
+const FolderView = lazyView(() => import("./components/gallery/FolderView"));
 const loadWhatsNewPopup = () => import("./components/whats-new/WhatsNewPopup");
-const WhatsNewPopup = lazy(loadWhatsNewPopup);
+const WhatsNewPopup = lazyView(loadWhatsNewPopup);
 const loadShortcutsHelpDialog = () => import("./components/auth/ShortcutsHelpDialog");
-const ShortcutsHelpDialog = lazy(loadShortcutsHelpDialog);
+const ShortcutsHelpDialog = lazyView(loadShortcutsHelpDialog);
 const loadInstallGuideDialog = () => import("./components/auth/InstallGuideDialog");
-const InstallGuideDialog = lazy(loadInstallGuideDialog);
+const InstallGuideDialog = lazyView(loadInstallGuideDialog);
 const loadUploadWorkflow = () => Promise.all([
   import("./services/uploadApi"),
   import("./transfer/uploadQueue"),
@@ -81,15 +80,14 @@ import { countActiveFilters, emptyFilter, type FilterState, type GridSize } from
 import GroupSwitcher from "./components/groups/GroupSwitcher";
 import WorkspaceFab from "./components/home/floating/WorkspaceFab";
 import WorkspaceSidebar from "./components/home/WorkspaceSidebar";
-const SettingsDialog = lazy(() => import("./components/settings/SettingsDialog"));
+const SettingsDialog = lazyView(() => import("./components/settings/SettingsDialog"));
 import { useAuth } from "./contexts/AuthContext";
 import { GroupProvider, useGroup } from "./contexts/GroupContext";
 import { useToast } from "./contexts/ToastContext";
 import OnThisDayCard from "./components/on-this-day/OnThisDayCard";
-import ErrorBoundary from "./components/shared/ErrorBoundary";
+import ErrorBoundary, { lazyView } from "./components/shared/ErrorBoundary";
 import PhotoIcon, { supportsInlineSvg } from "./components/shared/PhotoIcon";
 import { focusMenuItem, handleMenuKeyDown } from "./components/shared/menuKeyboard";
-import DeploymentRecoveryNotice from "./components/shared/DeploymentRecoveryNotice";
 import { isScrollableModalTouchTarget, restoreFocus } from "./components/shared/modalFocus";
 import { usePwaInstall } from "./pwa/usePwaInstall";
 import {
@@ -104,7 +102,6 @@ import {
   consumeDeploymentRecoveryIntent,
   consumeUpdateResult,
   reportLazyBoundaryFailure,
-  setDeploymentRecoveryIntentProvider,
 } from "./pwa/deploymentRecovery";
 import {
   hasDangerousOperation,
@@ -159,11 +156,11 @@ import {
 import { getUploadProgressPercent } from "./transfer/uploadProgress";
 import type { UploadRequestError } from "./services/uploadRetry";
 import { hasValidGps } from "./utils/gpsCoordinates";
-const MemoryMap = lazy(() => import("./components/memory-map/MemoryMap"));
-const TimeCapsule = lazy(() => import("./components/time-capsule/TimeCapsule"));
-const AutoStory = lazy(() => import("./components/auto-story/AutoStory"));
-const AddAdminDialog = lazy(() => import("./components/auth/AddAdminDialog"));
-const InviteAcceptPage = lazy(() => import("./components/invites/InviteAcceptPage"));
+const MemoryMap = lazyView(() => import("./components/memory-map/MemoryMap"));
+const TimeCapsule = lazyView(() => import("./components/time-capsule/TimeCapsule"));
+const AutoStory = lazyView(() => import("./components/auto-story/AutoStory"));
+const AddAdminDialog = lazyView(() => import("./components/auth/AddAdminDialog"));
+const InviteAcceptPage = lazyView(() => import("./components/invites/InviteAcceptPage"));
 
 const SUPER_ADMIN = "zhangchi";
 const INSTALL_BANNER_DISMISSED_KEY = "cf_install_banner_dismissed";
@@ -209,7 +206,7 @@ function scheduleIdleMount(task: () => void) {
 
 function AuxiliaryLazyBoundary({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <ErrorBoundary label={label} recovery>
+    <ErrorBoundary label={label}>
       {children}
     </ErrorBoundary>
   );
@@ -762,10 +759,6 @@ function AppContent() {
   useEffect(() => () => {
     setDangerousOperationActivity("authenticated-app", false, "");
   }, []);
-  useLayoutEffect(() => {
-    setDeploymentRecoveryIntentProvider(() => ({ activeTab }));
-    return () => setDeploymentRecoveryIntentProvider(null);
-  }, [activeTab]);
   const blockIfTransferring = useCallback(() => {
     if (!transferring) return false;
     showToast(transferGuardMessage, "info");
@@ -1673,7 +1666,7 @@ function AppContent() {
     }
     const uploadWorkflow = await uploadWorkflowPromise;
     if (!uploadWorkflow) {
-      showToast("上传组件加载失败，请打开兼容版重试", "error");
+      showToast("上传组件加载失败，请重新选择文件重试", "error");
       return;
     }
     const [uploadApi, uploadQueue, uploadRetry] = uploadWorkflow;
@@ -2755,8 +2748,6 @@ function AppContent() {
           </div>
         )}
 
-        <DeploymentRecoveryNotice />
-
         {!temporary && !isStandalone && !installBannerDismissed && (
           <div className="pwa-install-banner">
             <span>{installBannerText}</span>
@@ -2978,7 +2969,6 @@ function AppContent() {
               <ErrorBoundary
                 key={`timeline:${currentGroupId || "personal"}`}
                 label="时间线"
-                recovery
               >
               {photoListComplete && filteredPhotos.length === 0 ? (
                 <div className="empty-gallery empty-gallery--actionable">
@@ -3051,7 +3041,6 @@ function AppContent() {
               <ErrorBoundary
                 key={`moments:${currentGroupId || "personal"}`}
                 label="重要片段"
-                recovery
               >
               <Suspense fallback={<PhotoGridSkeleton label="正在加载照片视图…" />}>
                 <PhotoGallery
@@ -3099,7 +3088,6 @@ function AppContent() {
               <ErrorBoundary
                 key={`folder:${currentGroupId || "personal"}`}
                 label="文件夹"
-                recovery
               >
               <Suspense fallback={<PhotoGridSkeleton label="正在加载文件夹照片…" />}><FolderView
                 key={currentGroupId || "personal"}
@@ -3146,7 +3134,6 @@ function AppContent() {
                   <ErrorBoundary
                     key={`map:${currentGroupId || "personal"}`}
                     label="记忆地图"
-                    recovery
                   >
                   <Suspense fallback={<div className="loading"><div className="loading-spinner" /><span>加载地图…</span></div>}>
                       <MemoryMap
@@ -3183,7 +3170,6 @@ function AppContent() {
                   <ErrorBoundary
                     key={`capsule:${currentGroupId || "personal"}`}
                     label="时光胶囊"
-                    recovery
                   >
                   <Suspense fallback={null}>
                     <TimeCapsule
@@ -3211,7 +3197,6 @@ function AppContent() {
                   <ErrorBoundary
                     key={`story:${currentGroupId || "personal"}`}
                     label="自动故事"
-                    recovery
                   >
                   <Suspense fallback={null}>
                     <AutoStory photos={photos} />

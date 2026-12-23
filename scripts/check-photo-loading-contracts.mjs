@@ -14,6 +14,7 @@ const requireText = (source, text, label) => {
 const authGate = read("packages/client/src/App.tsx");
 const app = read("packages/client/src/AuthenticatedApp.tsx");
 const deploymentRecovery = read("packages/client/src/pwa/deploymentRecovery.ts");
+const viewBoundary = read("packages/client/src/components/shared/ErrorBoundary.tsx");
 const authPage = read("packages/client/src/components/auth/AuthPage.tsx");
 const registerForm = read("packages/client/src/components/auth/RegisterForm.tsx");
 const auth = read("packages/client/src/contexts/AuthContext.tsx");
@@ -109,7 +110,7 @@ requireText(
   'const loadPhotoGallery = () => import("./components/gallery/PhotoGallery")',
   "deferred gallery import",
 );
-requireText(app, "const PhotoGallery = lazy(loadPhotoGallery);", "lazy gallery component");
+requireText(app, "const PhotoGallery = lazyView(loadPhotoGallery);", "retryable lazy gallery component");
 requireText(app, 'if (activeTab !== "moments" || !photoListComplete || !hasPhotos', "share stats only for populated Moments");
 requireText(app, 'activeTab !== "timeline" && (!timelineMounted || !photoListComplete)', "no hidden timeline on other cold starts");
 requireText(app, "progress={photoListProgress}", "live gallery window during pagination");
@@ -135,7 +136,7 @@ requireText(
   'const loadWhatsNewPopup = () => import("./components/whats-new/WhatsNewPopup")',
   "deferred whats-new import",
 );
-requireText(app, "const WhatsNewPopup = lazy(loadWhatsNewPopup);", "lazy whats-new component");
+requireText(app, "const WhatsNewPopup = lazyView(loadWhatsNewPopup);", "lazy whats-new component");
 requireText(app, "const WHATS_NEW_IDLE_TIMEOUT_MS = 2_000;", "bounded whats-new idle timeout");
 requireText(app, "window.requestIdleCallback(", "whats-new idle scheduling");
 requireText(app, "{ timeout: WHATS_NEW_IDLE_TIMEOUT_MS }", "whats-new idle timeout option");
@@ -160,74 +161,41 @@ requireText(
   'import("./RegisterForm")',
   "deferred registration form import",
 );
-requireText(authPage, "registerFormPromise ??=", "cached registration loader");
-requireText(authPage, "const RegisterForm = lazy(loadRegisterForm);", "lazy registration form");
-requireText(authPage, "void loadRegisterForm();", "registration intent preload");
+requireText(viewBoundary, "pending ??= load()", "shared intent and render promise");
+requireText(viewBoundary, "if (!module?.default)", "suppressed preload failure recovery");
+requireText(viewBoundary, "prepare().catch(reportLazyBoundaryFailure)", "handled intent preload failure");
+requireText(viewBoundary, "current = create();", "retry must replace rejected React.lazy state");
+requireText(authPage, 'const RegisterForm = lazyView(() => import("./RegisterForm"));', "lazy registration form");
+requireText(authPage, "RegisterForm.preload();", "registration intent preload");
 assert(
   !groupSwitcher.includes('import CreateGroupDialog from "./CreateGroupDialog"')
   && !groupSwitcher.includes('import GroupSettings from "./GroupSettings"'),
   "group management dialogs must not ship in the initial authenticated chunk",
 );
-requireText(
-  groupSwitcher,
-  'import("./CreateGroupDialog").then(',
-  "deferred create-group dialog",
-);
-requireText(
-  groupSwitcher,
-  'import("./GroupSettings").then(',
-  "deferred group-settings dialog",
-);
-requireText(
-  groupSwitcher,
-  "(module) => module ?? unavailableCreateGroupDialogModule",
-  "Vite-suppressed create-group fallback",
-);
-requireText(
-  groupSwitcher,
-  "(module) => module ?? unavailableGroupSettingsModule",
-  "Vite-suppressed group-settings fallback",
-);
-requireText(groupSwitcher, "void loadCreateGroupDialog()", "create-group intent preload");
-requireText(groupSwitcher, "void loadGroupSettings()", "group-settings intent preload");
+for (const dialog of ["CreateGroupDialog", "GroupSettings"]) {
+  requireText(groupSwitcher, `const ${dialog} = lazyView(() => import("./${dialog}"));`, `deferred ${dialog}`);
+  requireText(groupSwitcher, `onFocus={${dialog}.preload}`, `${dialog} intent preload`);
+}
+assert.equal((groupSwitcher.match(/<GroupDialogStatus [^>]*?label="[^"]+" [^\n]*retry=\{retry\}/g) ?? []).length,
+  2, "both group dialogs must retain in-place recovery");
 requireText(groupSwitcher, "useModalFocusBoundary({", "group dialog loading/recovery focus boundary");
 requireText(groupSwitcher, "initialFocusRef: closeButtonRef", "group dialog recovery close focus");
 requireText(groupSwitcher, "if (event.target === event.currentTarget) onClose();", "group dialog recovery backdrop close");
-requireText(
-  authPage,
-  'import("./RegisterForm").then(',
-  "registration chunk failure recovery",
-);
-requireText(
-  authPage,
-  "module ?? unavailableRegisterFormModule",
-  "Vite-suppressed registration preload recovery",
-);
-requireText(
-  authPage,
-  "reportLazyBoundaryFailure(error);",
-  "registration chunk deployment recovery",
-);
-requireText(
-  authPage,
-  'renderErrorFallback(',
-  "registration-only chunk failure fallback",
-);
-requireText(
-  authPage,
-  "requestDeploymentRefresh",
-  "registration chunk manual refresh",
-);
+requireText(authPage, '<RegisterFormUnavailable active={tab === "register"} retry={retry}', "registration-only retry");
+requireText(authPage, 'renderErrorFallback("注册表单", retry)', "registration chunk failure fallback");
 assert(!authPage.includes("handleRegister"), "registration submission must stay out of the login entry");
 assert(!authPage.includes("正在创建账号…"), "registration copy must stay out of the login entry");
 requireText(registerForm, "handleRegister", "deferred registration submission");
 requireText(registerForm, "hidden={!active}", "persistent registration state");
-requireText(authGate, "if (getToken()) void loadAuthenticatedApp();", "restored-session workspace preload");
+requireText(authGate, "if (getToken()) loadAuthenticatedApp();", "restored-session workspace preload");
 requireText(authGate, "onAuthIntent", "interactive-auth workspace preload");
 requireText(authGate, "reportLazyBoundaryFailure", "workspace chunk recovery");
-requireText(authGate, "recovery", "workspace recovery action");
+requireText(authGate, "const AuthenticatedApp = lazyView(", "workspace recovery in the original document");
 requireText(deploymentRecovery, '"vite:preloadError"', "pre-React chunk recovery event");
-requireText(deploymentRecovery, "requestDeploymentRefresh", "bounded manual recovery action");
+requireText(deploymentRecovery, "target.__CF_RETRY_CHUNK__ = retryChunk;", "in-place failed import recovery");
+assert(![authGate, authPage, app, groupSwitcher, viewBoundary, deploymentRecovery].some(
+  source => /打开兼容版|requestDeploymentRefresh|location\.assign\(/.test(source),
+), "assets must recover without switching pages or offering a different edition");
 assert(
   !authGate.includes("window.location.reload"),
   "workspace recovery must not bypass the shared update and transfer gate",

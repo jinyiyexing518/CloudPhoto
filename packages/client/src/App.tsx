@@ -1,25 +1,21 @@
-import { lazy, Suspense } from "react";
+import { Suspense } from "react";
 import AuthPage, { BasicAuthPage } from "./components/auth/AuthPage";
-import ErrorBoundary from "./components/shared/ErrorBoundary";
+import ErrorBoundary, { lazyView } from "./components/shared/ErrorBoundary";
 import { AuthProvider, useAuth } from "./contexts/AuthContext";
 import { ToastProvider } from "./contexts/ToastContext";
 import { setDangerousOperationActivity } from "./pwa/dangerousOperationGate";
 import { reportLazyBoundaryFailure } from "./pwa/deploymentRecovery";
 import { getToken, preloadApiHedgePolicy } from "./services/http";
 
-let authenticatedAppPromise: Promise<typeof import("./AuthenticatedApp")> | undefined;
 const importWorkspace = () => import("./AuthenticatedApp");
+const AuthenticatedApp = lazyView(() => importWorkspace().catch(async (error) => {
+  const { default: retryWorkspace } = await import("./pwa/retryWorkspace");
+  return retryWorkspace(error, importWorkspace);
+}));
 
 function loadAuthenticatedApp() {
-  if (!authenticatedAppPromise) {
-    void preloadApiHedgePolicy().catch(reportLazyBoundaryFailure);
-    authenticatedAppPromise = importWorkspace().catch(async (error) => {
-      const { default: retryWorkspace } = await import("./pwa/retryWorkspace");
-      return retryWorkspace(error, importWorkspace);
-    });
-    void authenticatedAppPromise.catch(reportLazyBoundaryFailure);
-  }
-  return authenticatedAppPromise;
+  void preloadApiHedgePolicy().catch(reportLazyBoundaryFailure);
+  AuthenticatedApp.preload();
 }
 
 let authSequence = 0;
@@ -27,13 +23,13 @@ function beginAuthIntent() {
   // A missing preload must not navigate away before the form saves its session.
   const operation = `auth:${++authSequence}`;
   setDangerousOperationActivity(operation, true, "正在验证账号");
-  void loadAuthenticatedApp();
+  loadAuthenticatedApp();
   return () => setDangerousOperationActivity(operation, false, "");
 }
 
-if (getToken()) void loadAuthenticatedApp();
-
-const AuthenticatedApp = lazy(loadAuthenticatedApp);
+export function preloadSavedWorkspace() {
+  if (getToken()) loadAuthenticatedApp();
+}
 
 function AppSplash() {
   return (
@@ -57,7 +53,7 @@ function App() {
           <AuthPage onAuthIntent={beginAuthIntent} />
         </ErrorBoundary>
       ) : (
-        <ErrorBoundary label="照片空间" recovery>
+        <ErrorBoundary label="照片空间">
           <Suspense fallback={<AppSplash />}>
             <AuthenticatedApp />
           </Suspense>

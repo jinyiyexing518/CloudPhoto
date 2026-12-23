@@ -65,15 +65,13 @@ test("group switcher exposes one coherent menu contract with real buttons", () =
 test("group management dialogs load on intent without weakening recovery", () => {
   assert.doesNotMatch(groupSwitcher, /import CreateGroupDialog from/);
   assert.doesNotMatch(groupSwitcher, /import GroupSettings from/);
-  assert.match(groupSwitcher, /import\("\.\/CreateGroupDialog"\)\.then/);
-  assert.match(groupSwitcher, /import\("\.\/GroupSettings"\)\.then/);
-  assert.match(groupSwitcher, /module \?\? unavailableCreateGroupDialogModule/);
-  assert.match(groupSwitcher, /module \?\? unavailableGroupSettingsModule/);
-  assert.match(groupSwitcher, /onPointerEnter=\{\(\) => void loadCreateGroupDialog\(\)\}/);
-  assert.match(groupSwitcher, /onFocus=\{\(\) => void loadCreateGroupDialog\(\)\}/);
-  assert.match(groupSwitcher, /onPointerEnter=\{\(\) => void loadGroupSettings\(\)\}/);
-  assert.match(groupSwitcher, /onFocus=\{\(\) => void loadGroupSettings\(\)\}/);
-  assert.match(groupSwitcher, /renderErrorFallback\(label, true, requestDeploymentRefresh\)/);
+  for (const dialog of ["CreateGroupDialog", "GroupSettings"]) {
+    assert.ok(groupSwitcher.includes(`lazyView(() => import("./${dialog}"))`));
+    assert.ok(groupSwitcher.includes(`onPointerEnter={${dialog}.preload}`));
+    assert.ok(groupSwitcher.includes(`onFocus={${dialog}.preload}`));
+  }
+  assert.match(groupSwitcher, /renderErrorFallback\(label, retry\)/);
+  assert.equal((groupSwitcher.match(/<ErrorBoundary fallback=\{retry =>/g) ?? []).length, 2);
   assert.match(groupSwitcher, /useModalFocusBoundary\(\{/);
   assert.match(groupSwitcher, /initialFocusRef: closeButtonRef/);
   assert.match(groupSwitcher, /aria-label=\{`关闭\$\{label\}`\}/);

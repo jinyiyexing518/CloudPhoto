@@ -1,26 +1,22 @@
-import { lazy, Suspense, useState, useRef, useEffect } from "react";
+import { Suspense, useState, useRef, useEffect } from "react";
 import { createPortal } from "react-dom";
 import { useGroup } from "../../contexts/GroupContext";
-import {
-  reportLazyBoundaryFailure,
-  requestDeploymentRefresh,
-} from "../../pwa/deploymentRecovery";
-import { renderErrorFallback } from "../shared/ErrorBoundary";
+import ErrorBoundary, { lazyView, renderErrorFallback } from "../shared/ErrorBoundary";
 import PhotoIcon from "../shared/PhotoIcon";
 import { focusMenuItem, handleMenuKeyDown } from "../shared/menuKeyboard";
 import { useModalFocusBoundary } from "../shared/useModalFocusBoundary";
 
-let createGroupDialogPromise: Promise<typeof import("./CreateGroupDialog")> | null = null;
-let groupSettingsPromise: Promise<typeof import("./GroupSettings")> | null = null;
+const CreateGroupDialog = lazyView(() => import("./CreateGroupDialog"));
+const GroupSettings = lazyView(() => import("./GroupSettings"));
 
 function GroupDialogStatus({
   label,
   onClose,
-  failed = false,
+  retry,
 }: {
   label: string;
   onClose: () => void;
-  failed?: boolean;
+  retry?: () => void;
 }) {
   const layerRef = useRef<HTMLDivElement | null>(null);
   const dialogRef = useRef<HTMLDivElement | null>(null);
@@ -51,7 +47,7 @@ function GroupDialogStatus({
         role="dialog"
         aria-modal="true"
         aria-label={label}
-        aria-busy={!failed}
+        aria-busy={!retry}
         tabIndex={-1}
       >
         <div className="add-admin-header">
@@ -66,44 +62,13 @@ function GroupDialogStatus({
             ✕
           </button>
         </div>
-        {failed
-          ? renderErrorFallback(label, true, requestDeploymentRefresh)
+        {retry
+          ? renderErrorFallback(label, retry)
           : <div className="group-settings-loading" role="status">正在加载{label}…</div>}
       </div>
     </div>
   );
 }
-
-const unavailableCreateGroupDialogModule: typeof import("./CreateGroupDialog") = {
-  default: ({ onClose }) => <GroupDialogStatus label="新建群组" onClose={onClose} failed />,
-};
-const unavailableGroupSettingsModule: typeof import("./GroupSettings") = {
-  default: ({ onClose }) => <GroupDialogStatus label="群组设置" onClose={onClose} failed />,
-};
-
-const loadCreateGroupDialog = () => {
-  createGroupDialogPromise ??= import("./CreateGroupDialog").then(
-    (module) => module ?? unavailableCreateGroupDialogModule,
-    (error) => {
-      reportLazyBoundaryFailure(error);
-      return unavailableCreateGroupDialogModule;
-    },
-  );
-  return createGroupDialogPromise;
-};
-const loadGroupSettings = () => {
-  groupSettingsPromise ??= import("./GroupSettings").then(
-    (module) => module ?? unavailableGroupSettingsModule,
-    (error) => {
-      reportLazyBoundaryFailure(error);
-      return unavailableGroupSettingsModule;
-    },
-  );
-  return groupSettingsPromise;
-};
-
-const CreateGroupDialog = lazy(loadCreateGroupDialog);
-const GroupSettings = lazy(loadGroupSettings);
 
 interface GroupSwitcherProps {
   disabled?: boolean;
@@ -299,8 +264,8 @@ export default function GroupSwitcher({
                       closeMenu(true);
                       setSettingsGroupId(g.id);
                     }}
-                    onPointerEnter={() => void loadGroupSettings()}
-                    onFocus={() => void loadGroupSettings()}
+                    onPointerEnter={GroupSettings.preload}
+                    onFocus={GroupSettings.preload}
                   >
                     ⚙
                   </button>
@@ -318,8 +283,8 @@ export default function GroupSwitcher({
                 closeMenu(true);
                 setShowCreate(true);
               }}
-              onPointerEnter={() => void loadCreateGroupDialog()}
-              onFocus={() => void loadCreateGroupDialog()}
+              onPointerEnter={CreateGroupDialog.preload}
+              onFocus={CreateGroupDialog.preload}
             >
               ＋ 新建群组
             </button>
@@ -336,10 +301,14 @@ export default function GroupSwitcher({
             />
           )}
         >
-          <CreateGroupDialog
-            onClose={() => setShowCreate(false)}
-            onCreated={handleCreated}
-          />
+          <ErrorBoundary fallback={retry => (
+            <GroupDialogStatus label="新建群组" onClose={() => setShowCreate(false)} retry={retry} />
+          )}>
+            <CreateGroupDialog
+              onClose={() => setShowCreate(false)}
+              onCreated={handleCreated}
+            />
+          </ErrorBoundary>
         </Suspense>,
         document.body,
       )}
@@ -353,12 +322,16 @@ export default function GroupSwitcher({
             />
           )}
         >
-          <GroupSettings
-            groupId={settingsGroupId}
-            onClose={() => setSettingsGroupId(null)}
-            onDeleted={() => { setSettingsGroupId(null); void refreshGroups(); }}
-            onUpdated={() => void refreshGroups()}
-          />
+          <ErrorBoundary fallback={retry => (
+            <GroupDialogStatus label="群组设置" onClose={() => setSettingsGroupId(null)} retry={retry} />
+          )}>
+            <GroupSettings
+              groupId={settingsGroupId}
+              onClose={() => setSettingsGroupId(null)}
+              onDeleted={() => { setSettingsGroupId(null); void refreshGroups(); }}
+              onUpdated={() => void refreshGroups()}
+            />
+          </ErrorBoundary>
         </Suspense>,
         document.body,
       )}

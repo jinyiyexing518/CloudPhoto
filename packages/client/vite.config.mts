@@ -11,6 +11,7 @@ const appVersion = process.env.npm_package_version ?? "0.0.0";
 const buildTime = new Date().toISOString();
 const clientDir = path.dirname(fileURLToPath(import.meta.url));
 const offlineShell = "index.html?__cf_offline=1";
+const recoverableImport = /\/(?:components\/.*\.tsx|AuthenticatedApp\.tsx|pwa\/retryWorkspace\.ts|authenticated\.css\?inline|services\/upload(?:Api|Retry)\.ts|transfer\/uploadQueue\.ts)$/;
 
 // Workbox serializes both hooks into sw.js. Reject old SPA fallbacks on read
 // as well as on write, and bypass the HTTP cache only to repair a bad hit.
@@ -199,8 +200,7 @@ const sharedConfig = {
   },
 };
 
-// A separate, opt-in document can start even when a phone cannot fetch ANY
-// hashed assets. Use the same React entry, API settings and styles as the SPA.
+// Compile once for both old bookmarked links and in-document startup recovery.
 async function buildOnlinePage(entry: string) {
   const result = await build({
     ...sharedConfig,
@@ -230,10 +230,21 @@ async function buildOnlinePage(entry: string) {
   const head = template.slice(0, template.indexOf("</head>"));
   const css = Buffer.from(style.source).toString().replace(/<\/style/gi, "<\\/style");
   const js = script.code.replace(/<\/script/gi, "<\\/script");
-  return `${head}<meta name="cloudphoto-entry" content="online">
+  const html = `${head}<meta name="cloudphoto-entry" content="online">
     <meta name="cloudphoto-build" content="/${entry}">
     <style>${css}</style></head>
-    <body><div id="root">正在打开 Cloud Photo 兼容版…</div><script>${js}</script></body></html>`;
+    <body><div id="root">正在打开相册…</div><script>${js}</script></body></html>`;
+  const startup = `if (!window.__CF_STARTED__ && document.getElementById("boot-help")) {
+    const style = document.createElement("style");
+    style.textContent = ${JSON.stringify(css)};
+    document.head.appendChild(style);
+    const build = document.createElement("meta");
+    build.name = "cloudphoto-build";
+    build.content = ${JSON.stringify(`/${entry}`)};
+    document.head.appendChild(build);
+    ${script.code}
+  }`;
+  return { html, startup };
 }
 
 export default defineConfig({
@@ -241,12 +252,54 @@ export default defineConfig({
   plugins: [
     react(),
     {
-      name: "cloudphoto-online-page",
+      name: "cloudphoto-in-place-recovery",
       apply: "build",
-      async generateBundle(_, bundle) {
-        const entry = Object.keys(bundle).find(name => /^assets\/index-[\w-]{8,}\.js$/.test(name));
-        if (!entry) throw new Error("Missing CloudPhoto entry for the compatibility page");
-        this.emitFile({ type: "asset", fileName: "online.html", source: await buildOnlinePage(entry) });
+      renderDynamicImport({ targetChunk, targetModuleId }) {
+        if (!targetChunk || !targetModuleId || !recoverableImport.test(targetModuleId)) return null;
+        // Keep the real import (including Vite preload and Rollup's namespace
+        // selection), and retry only its bytes, never a form or API operation.
+        return {
+          left: "import(",
+          right: `).catch(e=>window.__CF_RETRY_CHUNK__(e,${JSON.stringify(targetChunk.fileName)}))`,
+        };
+      },
+      generateBundle: {
+        order: "post",
+        async handler(_, bundle) {
+          const chunks = Object.values(bundle).filter(file => file.type === "chunk");
+          const entry = chunks.find(chunk => chunk.isEntry && chunk.name === "index");
+          const css = Object.values(bundle).find(file => /^assets\/index-[\w-]+\.css$/.test(file.fileName));
+          if (!entry || css?.type !== "asset") throw new Error("Missing CloudPhoto entry for startup recovery");
+          const { html, startup } = await buildOnlinePage(entry.fileName);
+          this.emitFile({ type: "asset", fileName: "online.html", source: html });
+          this.emitFile({ type: "asset", fileName: "recovery/start.js", source: startup });
+          this.emitFile({ type: "asset", fileName: "recovery/login.css", source: css.source });
+
+          // The entry, React, and any already-mounted workspace must be the
+          // original modules, not copies with different contexts or auth state.
+          for (const branch of ["workspace", "panel"]) {
+            const required = new Set(chunks.filter(chunk => branch === "workspace"
+              ? chunk.name === "AuthenticatedApp"
+              : chunk.facadeModuleId && recoverableImport.test(chunk.facadeModuleId)));
+            // Set.forEach also visits dependencies added during the traversal.
+            required.forEach(chunk => {
+              const mounted = chunk === entry || chunk.name === "react-vendor"
+                || chunk.name === "installPrompt" || chunk.name === "privateCacheReset"
+                || (branch === "panel" && chunk.name === "AuthenticatedApp");
+              if (!mounted) {
+                for (const file of [...chunk.imports, ...chunk.dynamicImports]) {
+                  const dependency = bundle[file];
+                  if (dependency?.type === "chunk") required.add(dependency);
+                }
+              }
+              this.emitFile({
+                type: "asset",
+                fileName: `recovery/${branch}/${path.basename(chunk.fileName)}`,
+                source: mounted ? `export * from "/${chunk.fileName}";` : chunk.code,
+              });
+            });
+          }
+        },
       },
     },
     VitePWA({

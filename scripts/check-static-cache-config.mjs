@@ -498,10 +498,13 @@ function checkHashedAssets(configPath) {
   }
   if (
     !entryScript.includes("vite:preloadError")
-    || !entryScript.includes("/online.html?__cf_reload=1")
+    || !entryScript.includes("__CF_RETRY_CHUNK__")
+    || !entryScript.includes("__CF_STARTED__")
+    || builtJavaScript.includes("打开兼容版")
+    || builtJavaScript.includes("/online.html?__cf_reload=1")
     || entryScript.includes("cf_deployment_recovery_v1")
   ) {
-    fail(configPath, "login entry must offer manual recovery without the old automatic reload loop");
+    fail(configPath, "module recovery must stay in the current document without an edition prompt");
   }
   for (const workspaceMarker of [
     "Media route timed out",
@@ -541,16 +544,46 @@ function checkHashedAssets(configPath) {
     fail(configPath, `cannot inspect built service worker: ${error.message}`);
   }
   const online = readFileSync(join(dirname(configPath), "online.html"), "utf8");
+  const recovery = join(dirname(configPath), "recovery");
+  const startup = readFileSync(join(recovery, "start.js"), "utf8");
   if (
     !online.includes('<meta name="cloudphoto-entry" content="online">')
     || !online.includes(`<meta name="cloudphoto-build" content="/assets/${basename(entryScripts[0])}">`)
     || !online.includes("login-username")
     || !online.includes(".photo-grid")
     || /<script\b[^>]*\bsrc=|<link\b[^>]*rel="(?:stylesheet|modulepreload)"|url\(["']?\/assets\//i.test(online)
-    || !indexHtml.includes('href="/online.html?__cf_reload=1"')
+    || !startup.includes(`/assets/${basename(entryScripts[0])}`)
+    || !startup.includes("!window.__CF_STARTED__")
+    || !startup.includes("login-username")
+    || !startup.includes(".photo-grid")
+    || !indexHtml.includes('"/recovery/start.js"')
+    || /兼容版|\/online\.html|<(script|link)\b[^>]+(?:src|href)="\/recovery\//.test(indexHtml)
+    || readFileSync(join(recovery, "login.css"), "utf8") !== entryStyles
     || serviceWorker.includes('url:"online.html"')
+    || serviceWorker.includes('url:"recovery/')
   ) {
-    fail(configPath, "manual recovery must include the login and gallery without external app assets or precaching");
+    fail(configPath, "startup recovery must match this build and stay off the healthy login and precache paths");
+  }
+  const recoveryFiles = listFiles(recovery);
+  const critical = [entryScripts[0], authenticatedAppChunks[0], galleryChunks[0]];
+  const currentScripts = new Map(currentAssets.filter(file => file.endsWith(".js")).map(file => [basename(file), file]));
+  for (const branch of ["workspace", "panel"]) {
+    for (const file of critical) {
+      if (!existsSync(join(recovery, branch, basename(file)))) {
+        fail(configPath, `missing recovery ${branch} module: ${basename(file)}`);
+      }
+    }
+    for (const file of recoveryFiles.filter(file => dirname(file) === join(recovery, branch))) {
+      const name = basename(file);
+      const original = currentScripts.get(name);
+      if (!original) fail(configPath, `unexpected recovery module: ${name}`);
+      const shared = original === entryScripts[0] || /^(react-vendor|installPrompt|privateCacheReset)-/.test(name)
+        || (branch === "panel" && original === authenticatedAppChunks[0]);
+      const expected = shared ? `export * from "/assets/${name}";` : readFileSync(original, "utf8");
+      if (readFileSync(file, "utf8") !== expected) {
+        fail(configPath, `recovery ${branch} must reuse this build's ${name} and preserve mounted providers`);
+      }
+    }
   }
   const privateCacheFencePath = join(dirname(configPath), "private-cache-fence.js");
   if (!existsSync(privateCacheFencePath)) {
@@ -736,11 +769,10 @@ for (const configPath of configPaths) {
   }
 
   const fallback = config.navigationFallback;
-  if (
-    !fallback?.exclude?.includes("/online.html")
-    || cacheControl(requireRoute(configPath, config.routes, "/online.html")) !== "no-store"
-  ) {
-    fail(configPath, "the compatibility page must not be cached or rewritten to the ordinary shell");
+  for (const route of ["/online.html", "/recovery/*"]) {
+    if (!fallback?.exclude?.includes(route) || cacheControl(requireRoute(configPath, config.routes, route)) !== "no-store") {
+      fail(configPath, `${route} must not be cached or rewritten to the ordinary shell`);
+    }
   }
   if (fallback?.rewrite !== "/index.html" || !fallback.exclude?.includes("/assets/*")) {
     fail(configPath, "navigationFallback must rewrite to /index.html and exclude /assets/*");

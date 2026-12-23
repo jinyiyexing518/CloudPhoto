@@ -162,105 +162,69 @@ function moduleUrl(source) {
   return `data:text/javascript;base64,${Buffer.from(source).toString("base64")}`;
 }
 
-async function loadRegisterLoader({ suppressedPreloadFailure = false } = {}) {
+async function loadLazyView() {
   const reactUrl = moduleUrl(`
+    export class Component {}
+    export const createElement = (type, props) => ({ type, props });
+    export const createRef = () => ({ current: null });
     export const lazy = (loader) => ({ loader });
-    export const Suspense = () => null;
-    export const useEffect = () => {};
-    export const useRef = (current = null) => ({ current });
-    export const useState = (initial) => [
-      typeof initial === "function" ? initial() : initial,
-      () => {}
-    ];
   `);
   const jsxRuntimeUrl = moduleUrl(`
     export const Fragment = Symbol("Fragment");
     export const jsx = (type, props) => ({ type, props });
     export const jsxs = jsx;
   `);
-  const authContextUrl = moduleUrl(
-    "export const useAuth = () => ({ login: async () => {} });",
-  );
-  const passwordFieldUrl = moduleUrl(
-    "export default function PasswordField() { return null; }",
-  );
-  const errorBoundaryUrl = moduleUrl(`
-    export default function ErrorBoundary() { return null; }
-    export function renderErrorFallback(...args) {
-      return { type: "error-fallback", args };
-    }
-  `);
   const recoveryUrl = moduleUrl(`
     export function reportLazyBoundaryFailure(error) {
       globalThis.__cloudPhotoRegisterRecoveryCalls.push(String(error));
       return true;
     }
-    export function requestDeploymentRefresh() {}
   `);
-  const blockedRegisterUrl = moduleUrl(
-    'throw new Error("register chunk blocked");',
-  );
   const source = readFileSync(
-    new URL("../packages/client/src/components/auth/AuthPage.tsx", import.meta.url),
+    new URL("../packages/client/src/components/shared/ErrorBoundary.tsx", import.meta.url),
     "utf8",
   )
-    .replace(
-      'registerFormPromise ??= import("./RegisterForm")',
-      suppressedPreloadFailure
-        ? "registerFormPromise ??= Promise.resolve(undefined)"
-        : 'registerFormPromise ??= import("./RegisterForm")',
-    )
     .replace('"react"', JSON.stringify(reactUrl))
-    .replace('"../../contexts/AuthContext"', JSON.stringify(authContextUrl))
-    .replace('"./PasswordField"', JSON.stringify(passwordFieldUrl))
-    .replace('"../shared/ErrorBoundary"', JSON.stringify(errorBoundaryUrl))
-    .replace(
-      '"../../pwa/deploymentRecovery"',
-      JSON.stringify(recoveryUrl),
-    )
-    .replaceAll('"./RegisterForm"', JSON.stringify(blockedRegisterUrl))
-    + "\nexport { loadRegisterForm };\n";
+    .replace('"../../pwa/deploymentRecovery"', JSON.stringify(recoveryUrl));
   const compiled = ts.transpileModule(source, {
     compilerOptions: {
       jsx: ts.JsxEmit.ReactJSX,
       module: ts.ModuleKind.ESNext,
       target: ts.ScriptTarget.ES2022,
     },
-    fileName: "AuthPage.tsx",
+    fileName: "ErrorBoundary.tsx",
   }).outputText.replace('"react/jsx-runtime"', JSON.stringify(jsxRuntimeUrl));
-  return (await import(moduleUrl(compiled))).loadRegisterForm;
+  return (await import(moduleUrl(compiled))).lazyView;
 }
 
-function assertRegisterFallback(first, second) {
-  assert.equal(first, second);
-  assert.equal(typeof first.default, "function");
-  assert.equal(first.default({ active: false }).props.hidden, true);
-  const fallback = first.default({ active: true });
-  assert.equal(fallback.props.id, "register-panel");
-  assert.equal(fallback.props.hidden, false);
-  assert.equal(fallback.props.children.type, "error-fallback");
-  assert.equal(fallback.props.children.args[0], "注册表单");
-  assert.equal(fallback.props.children.args[1], true);
-  assert.equal(typeof fallback.props.children.args[2], "function");
-}
-
-test("a blocked registration chunk degrades only the register panel", async () => {
-  globalThis.__cloudPhotoRegisterRecoveryCalls = [];
-  const rejectedLoader = await loadRegisterLoader();
-  const first = await rejectedLoader();
-  const second = await rejectedLoader();
-  assertRegisterFallback(first, second);
-  assert.deepEqual(globalThis.__cloudPhotoRegisterRecoveryCalls, [
-    "Error: register chunk blocked",
-  ]);
-
-  globalThis.__cloudPhotoRegisterRecoveryCalls = [];
-  const suppressedLoader = await loadRegisterLoader({
-    suppressedPreloadFailure: true,
-  });
-  const suppressedFirst = await suppressedLoader();
-  const suppressedSecond = await suppressedLoader();
-  assertRegisterFallback(suppressedFirst, suppressedSecond);
-  assert.deepEqual(globalThis.__cloudPhotoRegisterRecoveryCalls, []);
-  delete globalThis.__cloudPhotoRegisterRecoveryCalls;
+test("a rejected or suppressed register preload can be retried without remounting other views", async () => {
+  const lazyView = await loadLazyView();
+  const other = lazyView(async () => ({ default: () => null }));
+  const unaffected = other({}).type;
+  for (const suppressed of [false, true]) {
+    globalThis.__cloudPhotoRegisterRecoveryCalls = [];
+    try {
+      let requests = 0;
+      const success = { default: () => null };
+      const register = lazyView(async () => {
+        if (++requests > 1) return success;
+        if (suppressed) return undefined;
+        throw new Error("register chunk blocked");
+      });
+      register.preload();
+      const first = register({ active: true }).type;
+      const failure = await first.loader().catch(error => error);
+      assert.equal(requests, 1, "preload and render must share one request");
+      assert.deepEqual(globalThis.__cloudPhotoRegisterRecoveryCalls, suppressed ? [] : ["Error: register chunk blocked"]);
+      assert.equal(register({ active: false }).type, first);
+      failure.reset();
+      const next = register({ active: true }).type;
+      assert.notEqual(next, first, "retry must not rethrow the previous React.lazy rejection");
+      assert.equal(await next.loader(), success);
+      assert.equal(requests, 2);
+      assert.equal(other({}).type, unaffected);
+    } finally {
+      delete globalThis.__cloudPhotoRegisterRecoveryCalls;
+    }
+  }
 });

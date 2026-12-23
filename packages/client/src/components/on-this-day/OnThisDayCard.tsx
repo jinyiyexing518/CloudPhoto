@@ -1,7 +1,8 @@
-import { lazy, Suspense, useMemo, useState } from "react";
+import { Suspense, useMemo, useState } from "react";
 import { Photo } from "../../services/photoApi";
+import { lazyView } from "../shared/ErrorBoundary";
 
-const MediaThumb = lazy(() => import("../shared/MediaThumb"));
+const MediaThumb = lazyView(() => import("../shared/MediaThumb"));
 
 interface Props {
   photos: Photo[];

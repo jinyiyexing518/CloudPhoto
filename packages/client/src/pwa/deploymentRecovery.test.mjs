@@ -4,8 +4,11 @@ import test from "node:test";
 import {
   classifyDeploymentChunkFailure,
   consumeDeploymentRecoveryIntent,
-  createDeploymentRecoveryCoordinator,
+  consumeUpdateResult,
+  installDeploymentRecovery,
+  retryChunk,
 } from "./deploymentRecovery.ts";
+import { setDangerousOperationActivity } from "./dangerousOperationGate.ts";
 
 const OLD_FOLDER_CHUNK = "https://cloudphotos.top/assets/FolderView-5-M83veG.js";
 
@@ -32,63 +35,17 @@ class FakePreloadErrorEvent extends Event {
   }
 }
 
-function createDangerousOperationGate(initialActive = false) {
-  let snapshot = {
-    active: initialActive,
-    message: initialActive ? "上传进行中，请勿关闭页面" : "",
-  };
-  const listeners = new Set();
-  return {
-    getSnapshot: () => snapshot,
-    subscribe(listener) {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
-    setActive(active) {
-      snapshot = {
-        active,
-        message: active ? "上传进行中，请勿关闭页面" : "",
-      };
-      for (const listener of listeners) listener(snapshot);
-    },
-  };
-}
-
-function createFixture({
-  active = false,
-  online = true,
-  storage = new MemoryStorage(),
-  getNavigationIntent = () => ({ activeTab: "folder" }),
-} = {}) {
+function createFixture() {
   const target = new EventTarget();
-  const gate = createDangerousOperationGate(active);
   const calls = [];
-  let currentlyOnline = online;
-  const coordinator = createDeploymentRecoveryCoordinator({
-    target,
-    storage,
-    origin: "https://cloudphotos.top",
-    isOnline: () => currentlyOnline,
-    getDangerousOperationSnapshot: gate.getSnapshot,
-    subscribeDangerousOperation: gate.subscribe,
-    openCompatibility: () => calls.push("open"),
-    getNavigationIntent,
-  });
-  return {
-    calls,
-    coordinator,
-    gate,
-    storage,
-    target,
-    goOffline() {
-      currentlyOnline = false;
-      target.dispatchEvent(new Event("offline"));
-    },
-    goOnline() {
-      currentlyOnline = true;
-      target.dispatchEvent(new Event("online"));
-    },
+  target.location = {
+    href: "https://cloudphotos.top/",
+    replace: url => calls.push(url),
+    assign: url => calls.push(url),
+    reload: () => calls.push("reload"),
   };
+  installDeploymentRecovery(target);
+  return { target, calls };
 }
 
 test("classifies only same-origin content-hashed JS/CSS deployment chunks", () => {
@@ -129,94 +86,66 @@ test("classifies only same-origin content-hashed JS/CSS deployment chunks", () =
   );
 });
 
-test("only the original Safari import rejection qualifies for manual recovery", () => {
+test("only the original Safari import rejection is classified after a preload event", () => {
   const fixture = createFixture();
   const payload = new TypeError("Importing a module script failed.");
   const event = new FakePreloadErrorEvent(payload);
   fixture.target.dispatchEvent(event);
 
   assert.equal(event.defaultPrevented, false, "the loader must reject rather than resolve to undefined");
-  assert.equal(fixture.coordinator.handleFailure(new TypeError(payload.message)), false);
-  assert.equal(fixture.coordinator.handleFailure(payload), true);
-  assert.equal(fixture.coordinator.getState().status, "unavailable");
-  assert.deepEqual(fixture.calls, []);
-});
-
-test("a Safari import failure during authentication cannot queue a reload after sign-in", () => {
-  let workspace = null;
-  const fixture = createFixture({ active: true, getNavigationIntent: () => workspace });
-  const payload = new TypeError("Importing a module script failed.");
-  const event = new FakePreloadErrorEvent(payload);
-  fixture.target.dispatchEvent(event);
-  assert.equal(event.defaultPrevented, false, "the lazy loader must receive the original rejection");
+  assert.equal(classifyDeploymentChunkFailure(new TypeError(payload.message), "https://cloudphotos.top"), null);
   assert.equal(classifyDeploymentChunkFailure(payload, "https://cloudphotos.top")?.kind, "js");
-  workspace = { activeTab: "timeline" };
-  fixture.gate.setActive(false);
-  fixture.goOnline();
-  assert.equal(fixture.coordinator.getState().status, "idle");
   assert.deepEqual(fixture.calls, []);
 });
 
-test("repeated JS and CSS failures stay in the document until an explicit compatibility action", () => {
-  const fixture = createFixture({
-    getNavigationIntent: () => ({ activeTab: "folder", workspaceId: "private" }),
-  });
-  for (const payload of [
-    new TypeError(`Failed to fetch dynamically imported module: ${OLD_FOLDER_CHUNK}`),
-    new Error("Unable to preload CSS for /assets/AuthenticatedApp-DPp4qXy9.css"),
-  ]) {
-    const event = new FakePreloadErrorEvent(payload);
-    fixture.target.dispatchEvent(event);
-    assert.equal(event.defaultPrevented, false);
-    assert.equal(fixture.coordinator.handleFailure(payload), true);
-    fixture.goOnline();
+test("neither repeated resource failures nor the end of a login or transfer can navigate", () => {
+  const { target, calls } = createFixture();
+  for (const operation of ["auth", "upload"]) {
+    setDangerousOperationActivity(operation, true, "busy");
+    try {
+      target.dispatchEvent(new Event("offline"));
+      for (const payload of [
+        new TypeError(`Failed to fetch dynamically imported module: ${OLD_FOLDER_CHUNK}`),
+        new TypeError("Importing a module script failed."),
+        new Error("Unable to preload CSS for /assets/AuthenticatedApp-DPp4qXy9.css"),
+      ]) {
+        const event = new FakePreloadErrorEvent(payload);
+        target.dispatchEvent(event);
+        assert.equal(event.defaultPrevented, false);
+      }
+    } finally {
+      setDangerousOperationActivity(operation, false, "");
+    }
+    target.dispatchEvent(new Event("online"));
   }
-  assert.deepEqual(fixture.calls, []);
-  assert.equal(consumeDeploymentRecoveryIntent(fixture.storage), null);
-  fixture.coordinator.requestManualRefresh();
-  assert.deepEqual(fixture.calls, ["open"]);
-  assert.equal(fixture.storage.getItem("cf_deployment_recovery_intent_v1"), '{"activeTab":"folder"}');
-  assert.deepEqual(consumeDeploymentRecoveryIntent(fixture.storage), { activeTab: "folder" });
+  assert.deepEqual(calls, []);
 });
 
-test("manual recovery rechecks transfers and connectivity without queuing navigation", () => {
-  const fixture = createFixture({ active: true });
-  fixture.coordinator.handleFailure(new TypeError(`Failed to fetch dynamically imported module: ${OLD_FOLDER_CHUNK}`));
-  fixture.coordinator.requestManualRefresh();
-  assert.equal(fixture.coordinator.getState().status, "blocked-operation");
-  fixture.goOffline();
-  fixture.gate.setActive(false);
-  assert.equal(fixture.coordinator.getState().status, "blocked-offline");
-  fixture.coordinator.requestManualRefresh();
-  fixture.goOnline();
-  assert.equal(fixture.coordinator.getState().status, "unavailable");
-  assert.deepEqual(fixture.calls, []);
-  fixture.coordinator.requestManualRefresh();
-  assert.deepEqual(fixture.calls, ["open"]);
+test("only a build-provided, hashed JavaScript filename can be retried", () => {
+  const error = new TypeError("Importing a module script failed.");
+  for (const filename of [
+    "https://elsewhere.invalid/assets/PhotoGallery-12345678.js",
+    "assets/../PhotoGallery-12345678.js", "assets/PhotoGallery.js",
+    "assets/PhotoGallery-12345678.css", "assets/PhotoGallery-12345678.js?user=1",
+  ]) {
+    assert.throws(() => retryChunk(error, filename), reason => reason === error);
+  }
 });
 
-test("dismissed and disposed notices cannot trigger a deferred navigation", () => {
-  const fixture = createFixture({ online: false });
-  fixture.coordinator.requestManualRefresh();
-  fixture.coordinator.dismiss();
-  fixture.goOnline();
-  assert.equal(fixture.coordinator.getState().status, "idle");
-  fixture.coordinator.dispose();
-  fixture.coordinator.requestManualRefresh();
-  assert.deepEqual(fixture.calls, []);
-});
-
-test("a blocked session storage write does not prevent explicit recovery", () => {
-  const storage = new MemoryStorage();
-  storage.setItem = () => {
-    throw new DOMException("Storage blocked", "SecurityError");
+test("a recovered startup confirms the build that ran, not the failed module tag", () => {
+  const target = new EventTarget();
+  const history = [];
+  target.location = { href: "https://cloudphotos.top/?__cf_reload=1&__cf_update=newbuild#photo" };
+  target.history = { replaceState: (state, title, url) => history.push(url) };
+  target.document = {
+    querySelector: selector => selector.startsWith("meta")
+      ? { content: "/assets/index-newbuild.js" }
+      : { getAttribute: () => "/assets/index-oldbuild.js" },
   };
-  const fixture = createFixture({ storage });
-
-  fixture.coordinator.handleFailure(new TypeError(`Failed to fetch dynamically imported module: ${OLD_FOLDER_CHUNK}`));
-  assert.deepEqual(fixture.calls, []);
-  fixture.coordinator.requestManualRefresh();
-  assert.deepEqual(fixture.calls, ["open"]);
+  installDeploymentRecovery(target);
+  assert.equal(consumeUpdateResult(), true);
+  assert.equal(consumeUpdateResult(), undefined);
+  assert.deepEqual(history, ["https://cloudphotos.top/#photo"]);
 });
 
 test("blocked sessionStorage getter fails closed before React startup", async () => {
@@ -276,9 +205,8 @@ test("untrusted business and API failures are not prevented or reloaded", () => 
     const event = new FakePreloadErrorEvent(payload);
     fixture.target.dispatchEvent(event);
     assert.equal(event.defaultPrevented, false);
-    assert.equal(fixture.coordinator.handleFailure(payload), false);
+    assert.throws(() => retryChunk(payload, "assets/PhotoGallery-12345678.js"), reason => reason === payload);
   }
-  assert.equal(fixture.coordinator.getState().status, "idle");
   assert.deepEqual(fixture.calls, []);
 });
 
@@ -293,7 +221,8 @@ test("startup and panel contracts install recovery before React and isolate lazy
     "Vite preload recovery must be installed before React starts",
   );
   assert.match(app, /reportLazyBoundaryFailure/);
-  assert.match(app, /label="照片空间"[\s\S]*recovery/);
+  assert.match(app, /const AuthenticatedApp = lazyView\(/);
+  assert.match(app, /<ErrorBoundary label="照片空间">/);
   assert.match(app, /<ErrorBoundary fallback=\{<BasicAuthPage onAuthIntent=\{beginAuthIntent\}/);
   assert.match(authenticated, /key=\{`timeline:/);
   assert.match(authenticated, /key=\{`folder:/);
@@ -329,5 +258,6 @@ test("startup and panel contracts install recovery before React and isolate lazy
   }
   assert.doesNotMatch(boundary, /\{error\.message\s*\|\|/);
   assert.match(boundary, /aria-live=/);
-  assert.match(boundary, /打开兼容版/);
+  assert.match(boundary, /instanceof ViewLoadError\) this\.state\.error\.reset\(\)/);
+  assert.doesNotMatch(boundary, /兼容版|location\.(?:reload|assign|replace)/);
 });
